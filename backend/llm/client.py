@@ -1,18 +1,69 @@
-"""LLM client boundary for MiniWorkBuddy.
+"""LLM client for MiniWorkBuddy.
 
-Stage 1 only implements the deterministic mock. The public boundary is kept
-small so a real provider can be added without changing the Agent loop.
+The client supports a deterministic mock mode for local development and a real
+OpenAI-compatible provider selected from .env for normal execution.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import re
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
+
+from openai import AsyncOpenAI
 
 from backend.agent.schemas import Plan
 
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+MAX_PLAN_STEPS = 12
+
+TOOL_CATALOG: dict[str, str] = {
+    "read_csv": "读取 CSV 文件。args 示例：{\"path\":\"data/sales.csv\"}",
+    "clean_data": "清洗数据，处理空值和重复记录。args 示例：{\"input_step\":\"step-1\",\"dropna\":true}",
+    "compute_stats": "统计汇总数据。args 示例：{\"group_by\":\"region\",\"metric\":\"sales\"}",
+    "make_chart": "生成图表。args 示例：{\"input_step\":\"step-3\",\"chart_type\":\"bar\"}",
+    "render_report": "生成最终报告。args 示例：{\"input_steps\":[\"step-3\",\"step-4\"],\"format\":\"markdown\"}",
+    "write_file": "写入文本文件，执行前会请求用户确认。args 示例：{\"path\":\"artifacts/report.md\",\"content\":\"# 报告\"}",
+}
+
+_TOOL_LINES = "\n".join(
+    f"- {name}: {description}" for name, description in TOOL_CATALOG.items()
+)
+
+SYSTEM_PROMPT = f"""你是 MiniWorkBuddy 的规划器。根据用户任务生成可执行的 JSON 计划。
+
+可用工具（只能使用以下工具名）：
+{_TOOL_LINES}
+
+输出必须是一个 JSON 对象，不得包含 Markdown、代码围栏、解释或任何额外文本。
+严格使用此结构：
+{{
+  "goal": "任务目标",
+  "steps": [
+    {{
+      "id": "step-1",
+      "title": "步骤名称",
+      "tool": "read_csv",
+      "args": {{"path": "data/sales.csv"}},
+      "reason": "执行该步骤的原因"
+    }}
+  ]
+}}
+
+约束：
+1. steps 数量必须在 1 到 {MAX_PLAN_STEPS} 之间。
+2. step id 必须唯一并使用 step-1、step-2 这样的格式。
+3. tool 必须是上方清单中的工具名，args 必须是 JSON 对象。
+4. 文件路径必须位于工作区内，不得使用 ../ 或绝对路径。
+5. 不要虚构不存在的文件，也不要输出计划以外的字段。
+6. 只规划任务，不要声称已经执行工具。
+7. write_file 属于危险操作，执行前必须由用户确认。
+"""
 
 MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (
     {
@@ -32,7 +83,7 @@ MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (
     {
         "id": "step-3",
         "title": "统计销售额",
-        "tool": "summarize_data",
+        "tool": "compute_stats",
         "args": {"group_by": "region", "metric": "sales"},
         "reason": "按区域汇总销售额，形成可展示的数据结论",
     },
@@ -57,36 +108,226 @@ MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (
 )
 
 
+class LLMResponseError(RuntimeError):
+    """Raised after all JSON or provider retry attempts are exhausted."""
+
+
 def build_mock_plan(goal: str) -> dict[str, Any]:
     """Build the deterministic mock plan while preserving the user goal."""
 
     return {"goal": goal, "steps": deepcopy(list(MOCK_PLAN_STEPS))}
 
 
-class LLMClient:
-    """Minimal LLM boundary with environment-selected mock mode."""
+def _load_dotenv(path: Path | None = None) -> None:
+    """Load simple KEY=VALUE entries without overriding process environment."""
 
-    def __init__(self, mock: bool | None = None) -> None:
+    env_path = path or PROJECT_ROOT / ".env"
+    if not env_path.is_file():
+        return
+
+    for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[7:].strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
+def _extract_json_object(text: str) -> str:
+    """Strip ```json fences and surrounding prose, returning one JSON object."""
+
+    candidate = text.strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", candidate, re.IGNORECASE | re.DOTALL)
+    if fenced:
+        candidate = fenced.group(1).strip()
+
+    start = candidate.find("{")
+    end = candidate.rfind("}")
+    if start == -1 or end < start:
+        raise ValueError("LLM response does not contain a JSON object")
+    return candidate[start : end + 1]
+
+class LLMClient:
+    """OpenAI-compatible planner with deterministic mock mode."""
+
+    def __init__(
+        self,
+        mock: bool | None = None,
+        *,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+        timeout: float | None = None,
+        max_attempts: int | None = None,
+        openai_client: AsyncOpenAI | Any | None = None,
+    ) -> None:
+        _load_dotenv()
+
         if mock is None:
             mock = os.getenv("LLM_MOCK", "").strip() == "1"
         self.mock = mock
+        self.api_key = api_key or os.getenv("OPENAI_API_KEY", "").strip()
+        self.base_url = (
+            base_url if base_url is not None else os.getenv("OPENAI_BASE_URL", "").strip()
+        )
+        self.model = model or os.getenv("OPENAI_MODEL", "").strip() or "deepseek-chat"
 
-    async def complete(self, prompt: str) -> str:
-        """Return a raw JSON planning response for the supplied goal."""
+        configured_timeout = (
+            timeout
+            if timeout is not None
+            else float(os.getenv("OPENAI_TIMEOUT_SECONDS", "60"))
+        )
+        self.timeout = max(1.0, configured_timeout)
+        configured_attempts = (
+            max_attempts
+            if max_attempts is not None
+            else int(os.getenv("LLM_MAX_ATTEMPTS", "3"))
+        )
+        self.max_attempts = max(1, configured_attempts)
 
-        if not self.mock:
-            raise RuntimeError(
-                "No real LLM provider is configured in stage 1; set LLM_MOCK=1"
-            )
-        return json.dumps(build_mock_plan(prompt), ensure_ascii=False)
+        self._client = openai_client
+        if not self.mock and self._client is None:
+            self._client = self._create_openai_client()
 
-    async def generate_plan(self, goal: str) -> Plan:
+    def _create_openai_client(self) -> AsyncOpenAI:
+        if not self.api_key:
+            raise RuntimeError("缺少 OPENAI_API_KEY，无法调用真实 LLM")
+
+        client_options: dict[str, Any] = {
+            "api_key": self.api_key,
+            "timeout": self.timeout,
+            "max_retries": 1,
+        }
+        if self.base_url:
+            client_options["base_url"] = self.base_url
+        return AsyncOpenAI(**client_options)
+
+    @staticmethod
+    def _build_messages(
+        goal: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        user_content = f"当前任务：\n{goal}"
+        if history:
+            context = json.dumps(history[-24:], ensure_ascii=False, default=str)
+            user_content += f"\n\n已有执行上下文（最近的记录）：\n{context}"
+        return [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ]
+
+    async def _request_completion(self, messages: list[dict[str, Any]]) -> str:
+        if self._client is None:
+            raise RuntimeError("LLM 客户端尚未初始化")
+
+        response = await self._client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            temperature=0.1,
+            max_tokens=4096,
+            response_format={"type": "json_object"},
+        )
+        content = response.choices[0].message.content
+        if not isinstance(content, str) or not content.strip():
+            raise LLMResponseError("LLM 返回了空内容")
+        return content
+
+    async def complete(
+        self,
+        prompt: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Return a raw planning response, useful for diagnostics and tests."""
+
+        if self.mock:
+            return json.dumps(build_mock_plan(prompt), ensure_ascii=False)
+        return await self._request_completion(self._build_messages(prompt, history))
+
+    async def _generate_real_plan(
+        self,
+        goal: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> Plan:
+        messages = self._build_messages(goal, history)
+        last_error = "unknown error"
+
+        for attempt in range(1, self.max_attempts + 1):
+            raw_response: str | None = None
+            try:
+                raw_response = await self._request_completion(messages)
+                cleaned = _extract_json_object(raw_response)
+                plan = Plan.model_validate_json(cleaned)
+
+                if not 1 <= len(plan.steps) <= MAX_PLAN_STEPS:
+                    raise ValueError(
+                        f"计划步数必须在 1 到 {MAX_PLAN_STEPS} 之间，实际为 {len(plan.steps)}"
+                    )
+
+                unknown_tools = [
+                    step.tool for step in plan.steps if step.tool not in TOOL_CATALOG
+                ]
+                if unknown_tools:
+                    raise ValueError(f"计划包含未知工具：{', '.join(unknown_tools)}")
+                return plan
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                if attempt >= self.max_attempts:
+                    break
+
+                if raw_response:
+                    messages.append(
+                        {"role": "assistant", "content": raw_response[:6000]}
+                    )
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"上一次响应未通过 JSON 校验：{last_error}\n"
+                                "请只返回修正后的 JSON 对象，不要包含 Markdown 或解释。"
+                            ),
+                        }
+                    )
+                else:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"上一次调用失败：{last_error}\n"
+                                "请严格按系统提示返回一个合法 JSON 计划。"
+                            ),
+                        }
+                    )
+                await asyncio.sleep(min(2.0, 0.4 * attempt))
+
+        raise LLMResponseError(
+            f"LLM 计划生成失败，已尝试 {self.max_attempts} 次；最后错误：{last_error}"
+        )
+
+    async def generate_plan(
+        self,
+        goal: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> Plan:
         """Generate and validate a typed plan."""
 
-        raw_plan = await self.complete(goal)
-        return Plan.model_validate_json(raw_plan)
+        if self.mock:
+            return Plan.model_validate(build_mock_plan(goal))
+        return await self._generate_real_plan(goal, history)
 
-    async def plan(self, goal: str) -> Plan:
+    async def plan(
+        self,
+        goal: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> Plan:
         """Alias for callers that prefer the shorter planning method name."""
 
-        return await self.generate_plan(goal)
+        return await self.generate_plan(goal, history)

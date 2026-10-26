@@ -1,68 +1,65 @@
-"""Hand-written plan-and-execute loop.
+"""Hand-written plan, confirm, execute, and replan loop.
 
-This module deliberately uses no Agent framework. The loop owns planning,
-step iteration, simulation of tool results, and terminal event emission.
+No Agent framework is used. Every state transition is explicit in this module.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from copy import deepcopy
 from typing import Any
 
-from backend.agent.schemas import AgentEvent, EventStatus, EventType, Plan, Step
+from backend.agent.executor import execute_step, is_dangerous_tool
+from backend.agent.schemas import AgentEvent, EventStatus, EventType, Step
 from backend.llm.client import LLMClient
 
 
-MOCK_TOOL_ARTIFACTS: dict[str, dict[str, Any]] = {
-    "read_csv": {
-        "path": "data/sales.csv",
-        "rows": 120,
-        "columns": ["date", "region", "sales"],
-    },
-    "clean_data": {
-        "rows_before": 120,
-        "rows_after": 118,
-        "dropped_rows": 2,
-        "duplicates_removed": 1,
-    },
-    "summarize_data": {
-        "group_by": "region",
-        "metric": "sales",
-        "total": 82350.0,
-        "top_region": "华东",
-    },
-    "make_chart": {
-        "chart_type": "bar",
-        "path": "artifacts/sales_by_region.png",
-        "series_count": 5,
-    },
-    "render_report": {
-        "format": "markdown",
-        "path": "artifacts/sales_report.md",
-    },
-}
+MAX_STEPS = 12
+MAX_REPLANS = 2
+ConfirmationRequester = Callable[[Step], Awaitable[bool]]
 
 
 class AgentLoop:
-    """Execute a plan sequentially and yield contract-compliant events."""
+    """Plan, confirm risky actions, execute, and replan on failures."""
 
-    def __init__(self, llm_client: LLMClient, step_delay: float = 0.05) -> None:
+    def __init__(
+        self,
+        llm_client: LLMClient,
+        step_delay: float = 0.05,
+        max_steps: int = MAX_STEPS,
+        max_replans: int = MAX_REPLANS,
+    ) -> None:
         self._llm_client = llm_client
         self._step_delay = max(0.0, step_delay)
+        self._max_steps = max(1, min(max_steps, MAX_STEPS))
+        self._max_replans = max(0, min(max_replans, MAX_REPLANS))
 
-    async def run(self, session_id: str, task: str) -> AsyncIterator[AgentEvent]:
-        """Plan a task, execute its steps, and emit SSE events in order."""
+    async def run(
+        self,
+        session_id: str,
+        task: str,
+        confirmation_requester: ConfirmationRequester | None = None,
+    ) -> AsyncIterator[AgentEvent]:
+        """Execute a task while yielding contract-compliant SSE events."""
+
+        history: list[dict[str, Any]] = [{"role": "user", "content": task}]
 
         try:
-            plan = await self._llm_client.generate_plan(task)
+            plan = await self._llm_client.generate_plan(task, history=history)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # Keep failures inside the event contract.
+        except Exception as exc:
             yield self._error_event(session_id, f"生成计划失败：{exc}")
             return
 
+        history.append(
+            {
+                "role": "assistant",
+                "type": "plan",
+                "content": plan.model_dump(mode="json"),
+            }
+        )
         yield AgentEvent(
             session_id=session_id,
             type=EventType.PLAN,
@@ -72,34 +69,228 @@ class AgentLoop:
             message=f"共生成 {len(plan.steps)} 个执行步骤",
         )
 
+        if not 1 <= len(plan.steps) <= self._max_steps:
+            yield self._error_event(
+                session_id,
+                f"计划步数必须在 1 到 {self._max_steps} 之间，实际为 {len(plan.steps)}",
+            )
+            return
+
+        pending_steps = list(plan.steps)
         completed_steps: list[str] = []
+        completed_ids: set[str] = set()
         artifacts: list[dict[str, Any]] = []
+        execution_attempts = 0
+        replan_attempts = 0
 
-        try:
-            for step in plan.steps:
-                yield self._step_start_event(session_id, step)
+        while pending_steps:
+            step = pending_steps.pop(0)
+            if step.id in completed_ids:
+                continue
+            if execution_attempts >= self._max_steps:
+                yield self._error_event(
+                    session_id,
+                    f"执行次数达到最大限制 {self._max_steps}",
+                    step=step,
+                )
+                return
+            execution_attempts += 1
+            yield self._step_start_event(session_id, step)
+            if is_dangerous_tool(step.tool):
+                decision = (
+                    confirmation_requester(step)
+                    if confirmation_requester is not None
+                    else None
+                )
+                yield self._need_confirm_event(session_id, step)
 
-                if self._step_delay:
-                    await asyncio.sleep(self._step_delay)
+                approved = False
+                if decision is not None:
+                    try:
+                        approved = bool(await decision)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        approved = False
 
-                artifact = self._execute_mock_tool(step)
-                completed_steps.append(step.id)
-                artifacts.append(artifact)
+                if not approved:
+                    observation = {
+                        "approved": False,
+                        "error": "用户拒绝执行危险操作",
+                        "step_id": step.id,
+                        "tool": step.tool,
+                    }
+                    history.append(
+                        {
+                            "role": "tool",
+                            "step_id": step.id,
+                            "tool": step.tool,
+                            "status": EventStatus.SKIPPED.value,
+                            "content": observation,
+                        }
+                    )
+                    yield AgentEvent(
+                        session_id=session_id,
+                        type=EventType.TOOL_RESULT,
+                        step_id=step.id,
+                        title=step.title,
+                        tool=step.tool,
+                        status=EventStatus.SKIPPED,
+                        message="用户拒绝执行危险操作，任务已停止",
+                        artifact=observation,
+                    )
+                    yield AgentEvent(
+                        session_id=session_id,
+                        type=EventType.FINAL,
+                        title="任务已取消",
+                        status=EventStatus.SKIPPED,
+                        message="危险操作未获确认",
+                        artifact={
+                            "goal": plan.goal,
+                            "completed_steps": completed_steps,
+                            "artifacts": artifacts,
+                            "denied_step": step.id,
+                        },
+                    )
+                    return
+
+            if self._step_delay:
+                await asyncio.sleep(self._step_delay)
+
+            try:
+                artifact = await execute_step(step)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                observation = {
+                    "error": str(exc),
+                    "step_id": step.id,
+                    "tool": step.tool,
+                }
+                history.append(
+                    {
+                        "role": "tool",
+                        "step_id": step.id,
+                        "tool": step.tool,
+                        "args": deepcopy(step.args),
+                        "status": EventStatus.ERROR.value,
+                        "content": observation,
+                    }
+                )
                 yield AgentEvent(
                     session_id=session_id,
                     type=EventType.TOOL_RESULT,
                     step_id=step.id,
                     title=step.title,
                     tool=step.tool,
-                    status=EventStatus.SUCCESS,
-                    message=f"{step.title}完成",
-                    artifact=artifact,
+                    status=EventStatus.ERROR,
+                    message=f"{step.title}执行失败",
+                    artifact=observation,
                 )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            yield self._error_event(session_id, f"执行步骤失败：{exc}")
-            return
+
+                if replan_attempts >= self._max_replans:
+                    yield self._error_event(
+                        session_id,
+                        f"步骤 {step.id} 连续失败，已达到最大重规划次数 {self._max_replans}",
+                        step=step,
+                    )
+                    return
+
+                replan_attempts += 1
+                yield AgentEvent(
+                    session_id=session_id,
+                    type=EventType.REPLAN,
+                    step_id=step.id,
+                    title="重新规划",
+                    tool=step.tool,
+                    args=deepcopy(step.args),
+                    status=EventStatus.PENDING,
+                    message=(
+                        f"工具执行失败，正在进行第 {replan_attempts}/"
+                        f"{self._max_replans} 次重规划"
+                    ),
+                    artifact={
+                        "attempt": replan_attempts,
+                        "max_attempts": self._max_replans,
+                        "observation": observation,
+                    },
+                )
+
+                replan_goal = self._build_replan_goal(
+                    task=task,
+                    failed_step=step,
+                    observation=observation,
+                    attempt=replan_attempts,
+                    completed_steps=completed_steps,
+                )
+                try:
+                    new_plan = await self._llm_client.generate_plan(
+                        replan_goal,
+                        history=history,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    yield self._error_event(
+                        session_id,
+                        f"重新规划失败：{exc}",
+                        step=step,
+                    )
+                    return
+
+                history.append(
+                    {
+                        "role": "assistant",
+                        "type": "replan",
+                        "attempt": replan_attempts,
+                        "content": new_plan.model_dump(mode="json"),
+                    }
+                )
+                if not 1 <= len(new_plan.steps) <= self._max_steps:
+                    yield self._error_event(
+                        session_id,
+                        f"重规划步数必须在 1 到 {self._max_steps} 之间",
+                        step=step,
+                    )
+                    return
+
+                pending_steps = [
+                    candidate
+                    for candidate in new_plan.steps
+                    if candidate.id not in completed_ids
+                ]
+                if not pending_steps:
+                    yield self._error_event(
+                        session_id,
+                        "重新规划未产生可执行的后续步骤",
+                        step=step,
+                    )
+                    return
+                continue
+
+            completed_steps.append(step.id)
+            completed_ids.add(step.id)
+            artifacts.append(artifact)
+            history.append(
+                {
+                    "role": "tool",
+                    "step_id": step.id,
+                    "tool": step.tool,
+                    "args": deepcopy(step.args),
+                    "status": EventStatus.SUCCESS.value,
+                    "content": deepcopy(artifact),
+                }
+            )
+            yield AgentEvent(
+                session_id=session_id,
+                type=EventType.TOOL_RESULT,
+                step_id=step.id,
+                title=step.title,
+                tool=step.tool,
+                status=EventStatus.SUCCESS,
+                message=f"{step.title}完成",
+                artifact=artifact,
+            )
 
         yield AgentEvent(
             session_id=session_id,
@@ -112,6 +303,25 @@ class AgentLoop:
                 "completed_steps": completed_steps,
                 "artifacts": artifacts,
             },
+        )
+
+    def _build_replan_goal(
+        self,
+        *,
+        task: str,
+        failed_step: Step,
+        observation: dict[str, Any],
+        attempt: int,
+        completed_steps: list[str],
+    ) -> str:
+        return (
+            f"原任务：{task}\n"
+            f"失败步骤：{failed_step.id} / {failed_step.title} / {failed_step.tool}\n"
+            f"Observation：{observation}\n"
+            f"已完成步骤：{completed_steps}\n"
+            f"这是第 {attempt}/{self._max_replans} 次重规划。"
+            "请基于已有执行上下文，只规划尚未完成且能修复失败的后续步骤；"
+            "不要重复已成功完成的步骤。"
         )
 
     @staticmethod
@@ -128,21 +338,34 @@ class AgentLoop:
         )
 
     @staticmethod
-    def _execute_mock_tool(step: Step) -> dict[str, Any]:
-        """Return deterministic mock output for a tool call."""
-
-        artifact = MOCK_TOOL_ARTIFACTS.get(
-            step.tool,
-            {"tool": step.tool, "status": "mock_success"},
+    def _need_confirm_event(session_id: str, step: Step) -> AgentEvent:
+        return AgentEvent(
+            session_id=session_id,
+            type=EventType.NEED_CONFIRM,
+            step_id=step.id,
+            title=step.title,
+            tool=step.tool,
+            args=deepcopy(step.args),
+            status=EventStatus.PENDING,
+            message=f"危险操作需要确认：{step.title}",
+            artifact={
+                "requires_confirmation": True,
+                "dangerous_tool": step.tool,
+            },
         )
-        return deepcopy(artifact)
 
     @staticmethod
-    def _error_event(session_id: str, message: str) -> AgentEvent:
+    def _error_event(
+        session_id: str,
+        message: str,
+        step: Step | None = None,
+    ) -> AgentEvent:
         return AgentEvent(
             session_id=session_id,
             type=EventType.ERROR,
+            step_id=step.id if step else None,
             title="执行失败",
+            tool=step.tool if step else None,
             status=EventStatus.ERROR,
             message=message,
         )

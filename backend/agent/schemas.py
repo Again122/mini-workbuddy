@@ -21,6 +21,8 @@ class EventType(str, Enum):
     PLAN = "plan"
     STEP_START = "step_start"
     TOOL_RESULT = "tool_result"
+    NEED_CONFIRM = "need_confirm"
+    REPLAN = "replan"
     FINAL = "final"
     ERROR = "error"
 
@@ -56,6 +58,24 @@ class TaskAccepted(BaseModel):
 
     session_id: str
     status: Literal["accepted"] = "accepted"
+
+
+class ConfirmRequest(BaseModel):
+    """Request body for resolving a pending dangerous tool step."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    approved: bool
+    message: str | None = Field(default=None, max_length=1000)
+
+
+class ConfirmResponse(BaseModel):
+    """Result returned after a confirmation decision is accepted."""
+
+    session_id: str
+    step_id: str
+    approved: bool
+    status: Literal["resolved"] = "resolved"
 
 
 class Step(BaseModel):

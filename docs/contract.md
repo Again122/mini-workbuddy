@@ -113,8 +113,10 @@ data: {"session_id":"...","type":"step_start",...}
 | --- | --- |
 | `plan` | 计划已生成；`args` 为完整计划 JSON |
 | `step_start` | 某个步骤开始执行；`args` 为该步骤参数 |
-| `tool_result` | 某个步骤执行完成；`artifact` 为工具结果 |
-| `final` | 整个任务完成；`artifact` 为任务汇总结果 |
+| `tool_result` | 某个步骤执行完成；失败、跳过和执行成功都使用此事件 |
+| `need_confirm` | 危险工具等待用户确认；前端必须调用确认接口，流会保持打开 |
+| `replan` | 工具失败后开始重新规划；`artifact` 包含失败 Observation 和重规划次数 |
+| `final` | 整个任务结束；`artifact` 为任务汇总结果；用户拒绝危险操作时 `status` 为 `skipped` |
 | `error` | 规划或执行失败；`message` 为错误说明 |
 
 ### 3.2 计划 JSON
@@ -154,9 +156,13 @@ Mock 模式的固定工具顺序为：
 
 1. `read_csv`
 2. `clean_data`
-3. `summarize_data`
+3. `compute_stats`
 4. `make_chart`
 5. `render_report`
+
+此外，`write_file` 是危险工具，执行前必须发送 `need_confirm` 并等待用户确认。
+
+所有文件路径参数均以 `backend/workspace/` 为根目录，禁止绝对路径和包含 `..` 的路径穿越。
 
 ### 3.3 完整事件序列
 
@@ -165,6 +171,8 @@ Mock 模式一次成功任务至少产生以下事件：
 1. 一个 `plan` 事件；
 2. 每个计划步骤各一个 `step_start` 和一个 `tool_result`；
 3. 一个 `final` 事件。
+
+如果工具失败，会先产生 `replan` 事件，再执行重新规划后的步骤；最多重新规划 2 次。如果危险操作被拒绝，会产生 `tool_result(skipped)` 和 `final(skipped)`。
 
 示例：
 
@@ -179,10 +187,53 @@ data: {"session_id":"s-1","type":"final","step_id":null,"title":"任务完成","
 
 ```
 
+### 3.4 确认危险操作
+
+当 SSE 中出现 `need_confirm` 事件时，Agent 主循环已经挂起，不会执行该工具。前端应调用：
+
+#### `POST /api/confirm/{session_id}/{step_id}`
+
+请求体：
+
+```json
+{
+  "approved": true,
+  "message": "允许写入报告文件"
+}
+```
+
+字段说明：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `approved` | boolean | 是 | `true` 表示允许执行，`false` 表示拒绝 |
+| `message` | string \| null | 否 | 可选的确认说明，最多 1000 字符 |
+
+成功响应：`200 OK`
+
+```json
+{
+  "session_id": "3c0f2f94-0e3b-4ef5-8ed7-31cc0ad779a7",
+  "step_id": "step-3",
+  "approved": true,
+  "status": "resolved"
+}
+```
+
+错误响应：
+
+- `404 Not Found`：会话不存在。
+- `409 Conflict`：该步骤当前没有待确认操作，或确认已经被处理。
+
+确认为 `true` 后，主循环继续执行并发送对应的 `tool_result`。确认为 `false` 后，主循环发送 `tool_result(skipped)` 和 `final(skipped)` 并结束会话。
+
+
 ## 4. 数据模型对应关系
 
 - `TaskRequest`：`POST /api/tasks` 请求体。
 - `TaskAccepted`：`POST /api/tasks` 成功响应体。
+- `ConfirmRequest`：危险操作确认请求体。
+- `ConfirmResponse`：危险操作确认响应体。
 - `Step`：计划中的单一步骤。
 - `Plan`：计划级 JSON。
 - `AgentEvent`：所有 SSE `data:` JSON 对象。

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
@@ -15,6 +15,8 @@ from fastapi.responses import StreamingResponse
 from backend.agent.loop import AgentLoop
 from backend.agent.schemas import (
     AgentEvent,
+    ConfirmRequest,
+    ConfirmResponse,
     EventStatus,
     EventType,
     TaskAccepted,
@@ -37,6 +39,9 @@ class SessionState:
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     finished: bool = False
     worker: asyncio.Task[None] | None = None
+    pending_confirmations: dict[str, asyncio.Future[bool]] = field(
+        default_factory=dict
+    )
 
 
 class SessionManager:
@@ -59,9 +64,48 @@ class SessionManager:
     def get_session(self, session_id: str) -> SessionState | None:
         return self._sessions.get(session_id)
 
+    def _request_confirmation(
+        self,
+        state: SessionState,
+        step_id: str,
+    ) -> Awaitable[bool]:
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        state.pending_confirmations[step_id] = future
+
+        async def wait_for_decision() -> bool:
+            try:
+                return await future
+            finally:
+                state.pending_confirmations.pop(step_id, None)
+
+        return wait_for_decision()
+
+    def resolve_confirmation(
+        self,
+        session_id: str,
+        step_id: str,
+        approved: bool,
+    ) -> bool:
+        state = self.get_session(session_id)
+        if state is None:
+            raise KeyError("Session not found")
+
+        future = state.pending_confirmations.get(step_id)
+        if future is None or future.done():
+            raise ValueError("Confirmation is not pending")
+
+        future.set_result(approved)
+        return True
+
     async def _run_session(self, state: SessionState) -> None:
         try:
-            async for event in self._agent_loop.run(state.session_id, state.task):
+            async for event in self._agent_loop.run(
+                state.session_id,
+                state.task,
+                confirmation_requester=lambda step: self._request_confirmation(
+                    state, step.id
+                ),
+            ):
                 await self._publish(state, event)
         except asyncio.CancelledError:
             raise
@@ -85,6 +129,11 @@ class SessionManager:
             state.condition.notify_all()
 
     async def _finish(self, state: SessionState) -> None:
+        for future in state.pending_confirmations.values():
+            if not future.done():
+                future.cancel()
+        state.pending_confirmations.clear()
+
         async with state.condition:
             state.finished = True
             state.condition.notify_all()
@@ -149,6 +198,31 @@ def create_app(
     async def create_task(payload: TaskRequest) -> TaskAccepted:
         session_id = manager.create_session(payload.task)
         return TaskAccepted(session_id=session_id)
+
+    @app.post(
+        "/api/confirm/{session_id}/{step_id}",
+        response_model=ConfirmResponse,
+    )
+    async def confirm_step(
+        session_id: str,
+        step_id: str,
+        payload: ConfirmRequest,
+    ) -> ConfirmResponse:
+        try:
+            manager.resolve_confirmation(session_id, step_id, payload.approved)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Session not found") from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Confirmation is not pending",
+            ) from exc
+
+        return ConfirmResponse(
+            session_id=session_id,
+            step_id=step_id,
+            approved=payload.approved,
+        )
 
     @app.get("/api/stream/{session_id}")
     async def stream_task(session_id: str) -> StreamingResponse:
