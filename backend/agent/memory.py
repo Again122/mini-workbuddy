@@ -37,6 +37,10 @@ class SessionTrace:
             raise ValueError("Invalid session path")
         self.path = self._session_dir / "trace.jsonl"
 
+    @property
+    def directory(self) -> Path:
+        return self._session_dir
+
     def exists(self) -> bool:
         return self.path.is_file()
 

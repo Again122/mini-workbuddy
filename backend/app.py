@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import uuid
 from collections.abc import AsyncIterator, Awaitable
+from pathlib import Path
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from backend.agent.loop import AgentLoop
-from backend.agent.memory import SessionTrace, TracePersistenceError
+from backend.agent.memory import SESSIONS_ROOT, SessionTrace, TracePersistenceError
 from backend.agent.schemas import (
     AgentEvent,
     ConfirmRequest,
@@ -25,6 +27,58 @@ from backend.agent.schemas import (
     TaskRequest,
 )
 from backend.llm.client import LLMClient
+
+
+WORKSPACE_ROOT = SESSIONS_ROOT.parent
+OUTPUT_ROOT = (WORKSPACE_ROOT / "output").resolve()
+
+
+def _resolve_artifact_file(session_id: str, filename: str) -> Path:
+    """Locate an artifact inside the session directory or shared output root."""
+
+    try:
+        trace = SessionTrace(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Session not found") from exc
+    if not trace.exists():
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    if not filename or "\x00" in filename or ":" in filename:
+        raise HTTPException(status_code=400, detail="Invalid artifact path")
+
+    relative = Path(filename)
+    if relative.is_absolute() or relative.drive or ".." in relative.parts:
+        raise HTTPException(status_code=400, detail="Invalid artifact path")
+
+    candidate_roots = (
+        trace.directory,
+        OUTPUT_ROOT / session_id,
+        OUTPUT_ROOT,
+    )
+    for root in candidate_roots:
+        resolved_root = root.resolve(strict=False)
+        candidate = (resolved_root / relative).resolve(strict=False)
+        if not candidate.is_relative_to(resolved_root):
+            raise HTTPException(status_code=400, detail="Invalid artifact path")
+        if candidate.is_file():
+            return candidate
+
+    raise HTTPException(status_code=404, detail="Artifact not found")
+
+
+def _artifact_response(path: Path, *, attachment: bool) -> FileResponse:
+    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    disposition = "attachment" if attachment else "inline"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=path.name,
+        content_disposition_type=disposition,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def _format_sse(event: AgentEvent) -> str:
@@ -327,6 +381,16 @@ def create_app(
             ) from exc
 
         return SessionHistoryResponse(session_id=session_id, records=records)
+
+    @app.get("/api/artifacts/{session_id}/{filename:path}")
+    async def preview_artifact(session_id: str, filename: str) -> FileResponse:
+        artifact = _resolve_artifact_file(session_id, filename)
+        return _artifact_response(artifact, attachment=False)
+
+    @app.get("/api/download/{session_id}/{filename:path}")
+    async def download_artifact(session_id: str, filename: str) -> FileResponse:
+        artifact = _resolve_artifact_file(session_id, filename)
+        return _artifact_response(artifact, attachment=True)
 
     @app.get("/api/stream/{session_id}")
     async def stream_task(session_id: str) -> StreamingResponse:

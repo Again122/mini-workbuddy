@@ -1,4 +1,4 @@
-# MiniWorkBuddy 前后端接口契约（阶段 3）
+# MiniWorkBuddy 前后端接口契约（阶段 4）
 
 本文档定义前端与后端之间稳定的传输格式。除明确说明外，请求和响应均使用 UTF-8 编码的 JSON。
 
@@ -165,6 +165,8 @@ Mock 模式的固定工具顺序为：
 4. `make_chart`
 5. `render_report`
 
+工具执行采用真实注册表优先策略：`backend/tools/registry.py` 中存在同名真实工具时优先调用；某个工具尚未交付时，仅该工具回退到本地 Mock。
+
 此外，`write_file` 是危险工具，执行前必须发送 `need_confirm` 并等待用户确认。
 
 所有文件路径参数均以 `backend/workspace/` 为根目录，禁止绝对路径和包含 `..` 的路径穿越。
@@ -287,7 +289,65 @@ backend/workspace/sessions/{session_id}/trace.jsonl
 - `500 Internal Server Error`：trace 读取失败。
 
 
-## 4. 数据模型对应关系
+## 4. 成品预览与下载
+
+成品接口只允许访问普通文件，不提供目录列表。`filename` 是相对路径，可包含子目录，但必须位于以下目录之一：
+
+1. `backend/workspace/sessions/{session_id}/`
+2. `backend/workspace/output/{session_id}/`
+3. `backend/workspace/output/`
+
+查找时按上述顺序命中第一个存在且合法的文件。调用方必须使用已经存在的 `session_id`。
+
+路径安全规则：
+
+- 禁止绝对路径、Windows 盘符和其他含 `:` 的路径。
+- 禁止任何包含 `..` 的路径段。
+- 禁止空字符 `\x00`。
+- 使用 `Path.resolve()` 解析后，最终路径必须仍位于允许的根目录内，防止 symlink 越界。
+- 目标必须是普通文件，目录、socket、设备文件等一律拒绝。
+
+### `GET /api/artifacts/{session_id}/{filename:path}`
+
+用于 iframe 或浏览器内联预览 HTML、图片、CSV、Markdown 等成品。
+
+成功响应：`200 OK`
+
+- `Content-Type`：按文件扩展名推断，例如 HTML 为 `text/html`、CSV 为 `text/csv`、ZIP 为 `application/zip`。
+- `Content-Disposition`：`inline`。
+- `X-Content-Type-Options: nosniff`。
+- `Cache-Control: no-store`。
+
+示例：
+
+```http
+GET /api/artifacts/3c0f2f94-0e3b-4ef5-8ed7-31cc0ad779a7/reports/report.html
+```
+
+### `GET /api/download/{session_id}/{filename:path}`
+
+用于下载报告、CSV、ZIP 等成品。
+
+成功响应：`200 OK`
+
+- `Content-Type`：按文件扩展名推断。
+- `Content-Disposition: attachment; filename=...`，浏览器应触发下载。
+- `X-Content-Type-Options: nosniff`。
+- `Cache-Control: no-store`。
+
+示例：
+
+```http
+GET /api/download/3c0f2f94-0e3b-4ef5-8ed7-31cc0ad779a7/shared/report.zip
+```
+
+错误响应：
+
+- `400 Bad Request`：路径包含绝对路径、盘符、`..`、空字符或解析后越界。
+- `404 Not Found`：会话不存在、文件不存在，或目标不是普通文件。
+
+
+## 5. 数据模型对应关系
 
 - `TaskRequest`：`POST /api/tasks` 请求体。
 - `TaskAccepted`：`POST /api/tasks` 成功响应体。

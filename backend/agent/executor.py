@@ -186,6 +186,7 @@ def _mock_write_file(
     }
 
 
+# Fallback implementations only. Registry tools always take precedence in _resolve_tool.
 MOCK_TOOLS: dict[str, Callable[..., Any]] = {
     "read_csv": _mock_read_csv,
     "clean_data": _mock_clean_data,
@@ -231,15 +232,18 @@ def _registry_tool(registry: Any, tool_name: str) -> Callable[..., Any] | None:
 def _resolve_tool(tool_name: str) -> Callable[..., Any]:
     registry = _load_registry_module()
     if registry is not None:
-        tool = _registry_tool(registry, tool_name)
-        if tool is None:
-            raise ToolNotFoundError(tool_name, "工具未在 backend.tools.registry 中注册")
-        return tool
+        real_tool = _registry_tool(registry, tool_name)
+        if real_tool is not None:
+            return real_tool
 
-    tool = MOCK_TOOLS.get(tool_name)
-    if tool is None:
-        raise ToolNotFoundError(tool_name, "工具未注册，且本地 Mock 字典中不存在")
-    return tool
+    fallback_tool = MOCK_TOOLS.get(tool_name)
+    if fallback_tool is not None:
+        return fallback_tool
+
+    raise ToolNotFoundError(
+        tool_name,
+        "真实工具注册表和本地 Mock 均未提供该工具",
+    )
 
 
 def _normalize_artifact(result: Any) -> dict[str, Any]:
