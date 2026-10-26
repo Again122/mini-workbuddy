@@ -42,7 +42,36 @@ class AgentLoop:
         confirmation_requester: ConfirmationRequester | None = None,
         context_history: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[AgentEvent]:
-        """Execute a task while yielding contract-compliant SSE events."""
+        """Outer safety boundary: never let an unexpected loop error escape."""
+
+        terminal_emitted = False
+        try:
+            async for event in self._run_impl(
+                session_id,
+                task,
+                confirmation_requester=confirmation_requester,
+                context_history=context_history,
+            ):
+                if event.type in {EventType.FINAL, EventType.ERROR}:
+                    terminal_emitted = True
+                yield event
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if not terminal_emitted:
+                yield self._error_event(
+                    session_id,
+                    f"Agent loop 未处理异常：{exc}",
+                )
+
+    async def _run_impl(
+        self,
+        session_id: str,
+        task: str,
+        confirmation_requester: ConfirmationRequester | None = None,
+        context_history: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[AgentEvent]:
+        """Execute the explicit plan-execute-observe-replan state machine."""
 
         history: list[dict[str, Any]] = list(context_history or [])
         history.append({"role": "user", "content": task})

@@ -1,4 +1,4 @@
-# MiniWorkBuddy 前后端接口契约（阶段 4）
+# MiniWorkBuddy 前后端接口契约（最终版 / 阶段 5）
 
 本文档定义前端与后端之间稳定的传输格式。除明确说明外，请求和响应均使用 UTF-8 编码的 JSON。
 
@@ -287,6 +287,26 @@ backend/workspace/sessions/{session_id}/trace.jsonl
 
 - `404 Not Found`：会话不存在或 trace 文件不存在。
 - `500 Internal Server Error`：trace 读取失败。
+
+
+### 3.6 鲁棒性与超时
+
+- Agent 主循环中的未预期异常会转换为 SSE `error` 事件，不会使 uvicorn 进程退出。
+- FastAPI 未捕获异常统一返回结构化 500：
+
+```json
+{
+  "error": {
+    "type": "internal_error",
+    "message": "Internal server error",
+    "path": "/api/tasks"
+  }
+}
+```
+
+- 真实 LLM 单次 HTTP 请求默认超时为 60 秒，可通过 `OPENAI_TIMEOUT_SECONDS` 调整。
+- 一次完整规划流程默认总超时为 120 秒，可通过 `LLM_TOTAL_TIMEOUT_SECONDS` 调整。
+- 超时会被转换成 `error` 事件推送给前端，不会无限等待。
 
 
 ## 4. 成品预览与下载

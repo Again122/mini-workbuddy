@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import mimetypes
 import uuid
 from collections.abc import AsyncIterator, Awaitable
@@ -11,8 +12,8 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from backend.agent.loop import AgentLoop
 from backend.agent.memory import SESSIONS_ROOT, SessionTrace, TracePersistenceError
@@ -29,6 +30,7 @@ from backend.agent.schemas import (
 from backend.llm.client import LLMClient
 
 
+logger = logging.getLogger("miniworkbuddy.api")
 WORKSPACE_ROOT = SESSIONS_ROOT.parent
 OUTPUT_ROOT = (WORKSPACE_ROOT / "output").resolve()
 
@@ -308,6 +310,27 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_exception(
+        request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        logger.error(
+            "Unhandled API exception on %s",
+            request.url.path,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "type": "internal_error",
+                    "message": "Internal server error",
+                    "path": request.url.path,
+                }
+            },
+        )
 
     @app.post("/api/tasks", response_model=TaskAccepted, status_code=202)
     async def create_task(payload: TaskRequest) -> TaskAccepted:

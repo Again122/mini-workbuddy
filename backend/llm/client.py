@@ -22,6 +22,7 @@ from backend.agent.schemas import Plan
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MAX_PLAN_STEPS = 12
 DEFAULT_MAX_CONTEXT_CHARS = 12000
+DEFAULT_TOTAL_TIMEOUT_SECONDS = 120.0
 
 TOOL_CATALOG: dict[str, str] = {
     "read_csv": "读取 CSV 文件。args 示例：{\"path\":\"data/sales.csv\"}",
@@ -166,6 +167,7 @@ class LLMClient:
         base_url: str | None = None,
         model: str | None = None,
         timeout: float | None = None,
+        total_timeout: float | None = None,
         max_attempts: int | None = None,
         max_context_chars: int | None = None,
         openai_client: AsyncOpenAI | Any | None = None,
@@ -193,6 +195,17 @@ class LLMClient:
             else int(os.getenv("LLM_MAX_ATTEMPTS", "3"))
         )
         self.max_attempts = max(1, configured_attempts)
+        configured_total_timeout = (
+            total_timeout
+            if total_timeout is not None
+            else float(
+                os.getenv(
+                    "LLM_TOTAL_TIMEOUT_SECONDS",
+                    str(DEFAULT_TOTAL_TIMEOUT_SECONDS),
+                )
+            )
+        )
+        self.total_timeout = max(self.timeout, configured_total_timeout)
         configured_context = (
             max_context_chars
             if max_context_chars is not None
@@ -216,7 +229,7 @@ class LLMClient:
         client_options: dict[str, Any] = {
             "api_key": self.api_key,
             "timeout": self.timeout,
-            "max_retries": 1,
+            "max_retries": 0,
         }
         if self.base_url:
             client_options["base_url"] = self.base_url
@@ -265,13 +278,22 @@ class LLMClient:
         if self._client is None:
             raise RuntimeError("LLM 客户端尚未初始化")
 
-        response = await self._client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            temperature=0.1,
-            max_tokens=4096,
-            response_format={"type": "json_object"},
-        )
+        try:
+            response = await asyncio.wait_for(
+                self._client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    temperature=0.1,
+                    max_tokens=4096,
+                    response_format={"type": "json_object"},
+                ),
+                timeout=self.timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            raise LLMResponseError(
+                f"LLM 请求超时（{self.timeout:g} 秒）"
+            ) from exc
+
         content = response.choices[0].message.content
         if not isinstance(content, str) or not content.strip():
             raise LLMResponseError("LLM 返回了空内容")
@@ -359,7 +381,15 @@ class LLMClient:
 
         if self.mock:
             return Plan.model_validate(build_mock_plan(goal))
-        return await self._generate_real_plan(goal, history)
+        try:
+            return await asyncio.wait_for(
+                self._generate_real_plan(goal, history),
+                timeout=self.total_timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            raise LLMResponseError(
+                f"LLM 规划总超时（{self.total_timeout:g} 秒）"
+            ) from exc
 
     async def plan(
         self,
