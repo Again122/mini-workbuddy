@@ -1,0 +1,1 @@
+"""MiniWorkBuddy backend package."""
