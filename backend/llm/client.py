@@ -21,6 +21,7 @@ from backend.agent.schemas import Plan
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MAX_PLAN_STEPS = 12
+DEFAULT_MAX_CONTEXT_CHARS = 12000
 
 TOOL_CATALOG: dict[str, str] = {
     "read_csv": "读取 CSV 文件。args 示例：{\"path\":\"data/sales.csv\"}",
@@ -166,6 +167,7 @@ class LLMClient:
         model: str | None = None,
         timeout: float | None = None,
         max_attempts: int | None = None,
+        max_context_chars: int | None = None,
         openai_client: AsyncOpenAI | Any | None = None,
     ) -> None:
         _load_dotenv()
@@ -191,6 +193,17 @@ class LLMClient:
             else int(os.getenv("LLM_MAX_ATTEMPTS", "3"))
         )
         self.max_attempts = max(1, configured_attempts)
+        configured_context = (
+            max_context_chars
+            if max_context_chars is not None
+            else int(
+                os.getenv(
+                    "LLM_MAX_CONTEXT_CHARS",
+                    str(DEFAULT_MAX_CONTEXT_CHARS),
+                )
+            )
+        )
+        self.max_context_chars = max(2000, configured_context)
 
         self._client = openai_client
         if not self.mock and self._client is None:
@@ -210,14 +223,39 @@ class LLMClient:
         return AsyncOpenAI(**client_options)
 
     @staticmethod
+    def _format_history_context(
+        history: list[dict[str, Any]],
+        max_chars: int,
+    ) -> str:
+        selected: list[str] = []
+        used = 0
+
+        for entry in reversed(history):
+            serialized = json.dumps(entry, ensure_ascii=False, default=str)
+            if used + len(serialized) > max_chars:
+                if not selected:
+                    selected.append(serialized[:max_chars] + "…[truncated]")
+                break
+            selected.append(serialized)
+            used += len(serialized)
+
+        return "\n".join(reversed(selected))
+
     def _build_messages(
+        self,
         goal: str,
         history: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        user_content = f"当前任务：\n{goal}"
         if history:
-            context = json.dumps(history[-24:], ensure_ascii=False, default=str)
-            user_content += f"\n\n已有执行上下文（最近的记录）：\n{context}"
+            context_budget = max(1000, self.max_context_chars - len(goal) - 500)
+            context = self._format_history_context(history, context_budget)
+            user_content = (
+                "这是之前的执行记录，现在用户基于此提出了新任务：\n"
+                f"{goal}\n\n之前的执行记录（从旧到新，已按长度截断）：\n{context}"
+            )
+        else:
+            user_content = f"当前任务：\n{goal}"
+
         return [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_content},

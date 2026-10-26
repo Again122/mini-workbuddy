@@ -40,13 +40,15 @@ class AgentLoop:
         session_id: str,
         task: str,
         confirmation_requester: ConfirmationRequester | None = None,
+        context_history: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Execute a task while yielding contract-compliant SSE events."""
 
-        history: list[dict[str, Any]] = [{"role": "user", "content": task}]
+        history: list[dict[str, Any]] = list(context_history or [])
+        history.append({"role": "user", "content": task})
 
         try:
-            plan = await self._llm_client.generate_plan(task, history=history)
+            plan = await self._llm_client.generate_plan(task, history=history[:-1])
         except asyncio.CancelledError:
             raise
         except Exception as exc:

@@ -43,6 +43,12 @@ class TaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task: str = Field(min_length=1)
+    session_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
 
     @field_validator("task")
     @classmethod
@@ -58,6 +64,13 @@ class TaskAccepted(BaseModel):
 
     session_id: str
     status: Literal["accepted"] = "accepted"
+
+
+class SessionHistoryResponse(BaseModel):
+    """Complete persisted trace for one session."""
+
+    session_id: str
+    records: list[dict[str, Any]]
 
 
 class ConfirmRequest(BaseModel):

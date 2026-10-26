@@ -1,4 +1,4 @@
-# MiniWorkBuddy 前后端接口契约（阶段 1）
+# MiniWorkBuddy 前后端接口契约（阶段 3）
 
 本文档定义前端与后端之间稳定的传输格式。除明确说明外，请求和响应均使用 UTF-8 编码的 JSON。
 
@@ -7,7 +7,7 @@
 - 会话 ID（`session_id`）由后端在创建任务时生成，当前实现使用 UUID v4 字符串。
 - 所有时间戳均为 ISO 8601 字符串；后端生成的时间使用 UTC，例如 `2026-10-26T10:30:00.123456+00:00`。
 - SSE 事件对象中的 10 个字段始终存在。没有值的字段必须显式返回 `null`，前端不应依赖字段缺省。
-- 当前阶段只支持 Mock 执行。启动后端时必须设置环境变量 `LLM_MOCK=1`。
+- 设置 `LLM_MOCK=1` 时使用确定性 Mock 计划；否则使用 `.env` 中配置的 OpenAI 兼容模型。
 
 ## 2. 创建任务
 
@@ -25,7 +25,8 @@ Content-Type: application/json
 
 ```json
 {
-  "task": "分析销售数据，统计各区域销售额并生成图表和报告"
+  "task": "分析销售数据，统计各区域销售额并生成图表和报告",
+  "session_id": null
 }
 ```
 
@@ -34,6 +35,7 @@ Content-Type: application/json
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `task` | string | 是 | 用户原始任务，不能是空字符串 |
+| `session_id` | string \| null | 否 | 已有会话 ID；传入后作为多轮任务继续执行 |
 
 成功响应：`202 Accepted`
 
@@ -46,6 +48,8 @@ Content-Type: application/json
 
 错误响应：
 
+- `404 Not Found`：传入的 `session_id` 不存在。
+- `409 Conflict`：该会话上一轮任务仍在执行。
 - `422 Unprocessable Entity`：请求体校验失败，使用 FastAPI 标准校验错误结构。
 - `500 Internal Server Error`：服务内部错误。
 
@@ -66,7 +70,8 @@ data: {"session_id":"...","type":"step_start",...}
 
 - 不使用 SSE 的 `event:` 字段；客户端读取 `data:` 中的 JSON，并按 JSON 的 `type` 字段分发。
 - 每一行 `data:` 中是一个完整、单行的 JSON 对象。
-- 连接建立后，服务端先补发该会话已经产生的事件，再推送后续实时事件。
+- 连接建立后，服务端先补发当前轮已经产生的事件，再推送后续实时事件。
+- 复用已有 `session_id` 开始新一轮时，SSE 事件列表从新一轮的 `plan` 开始；完整跨轮历史通过 `GET /api/sessions/{session_id}` 查询。
 - 在 `final` 或 `error` 事件之后，服务端结束本次 HTTP 响应。客户端收到终态事件后应主动关闭 `EventSource`，避免自动重连。
 - 会话不存在时返回 `404 Not Found`。
 - 网络中断后允许重新连接；服务端会从已保存事件的开头重放。前端应按 `(session_id, type, step_id, timestamp)` 自行去重。
@@ -228,10 +233,65 @@ data: {"session_id":"s-1","type":"final","step_id":null,"title":"任务完成","
 确认为 `true` 后，主循环继续执行并发送对应的 `tool_result`。确认为 `false` 后，主循环发送 `tool_result(skipped)` 和 `final(skipped)` 并结束会话。
 
 
+### 3.5 Trace 持久化与会话查询
+
+每个会话的执行记录以 JSONL 保存到：
+
+```text
+backend/workspace/sessions/{session_id}/trace.jsonl
+```
+
+文件会在首次写入时自动创建。每行是一个独立 JSON 对象，记录类型包括：
+
+- `record_type: "state"`：`turn_started`、`confirmation_resolved`、`turn_finished` 等状态更新。
+- SSE 事件：`plan`、`step_start`、`tool_result`、`need_confirm`、`replan`、`final`、`error`。
+
+多轮任务会先读取旧 trace，提取之前的任务、计划、工具 Observation 和终态结果，再与当前新任务一起注入 LLM。历史上下文按字符预算从最新记录向前截断，可通过 `LLM_MAX_CONTEXT_CHARS` 调整，默认 12000 字符。
+
+### `GET /api/sessions/{session_id}`
+
+返回该会话完整的 JSONL 执行记录。
+
+成功响应：`200 OK`
+
+```json
+{
+  "session_id": "3c0f2f94-0e3b-4ef5-8ed7-31cc0ad779a7",
+  "records": [
+    {
+      "record_type": "state",
+      "session_id": "3c0f2f94-0e3b-4ef5-8ed7-31cc0ad779a7",
+      "state": "turn_started",
+      "task": "分析销售数据",
+      "timestamp": "2026-10-26T10:30:00+00:00"
+    },
+    {
+      "session_id": "3c0f2f94-0e3b-4ef5-8ed7-31cc0ad779a7",
+      "type": "final",
+      "step_id": null,
+      "title": "任务完成",
+      "tool": null,
+      "args": null,
+      "status": "success",
+      "message": "任务已完成",
+      "artifact": {},
+      "timestamp": "2026-10-26T10:30:03+00:00"
+    }
+  ]
+}
+```
+
+错误响应：
+
+- `404 Not Found`：会话不存在或 trace 文件不存在。
+- `500 Internal Server Error`：trace 读取失败。
+
+
 ## 4. 数据模型对应关系
 
 - `TaskRequest`：`POST /api/tasks` 请求体。
 - `TaskAccepted`：`POST /api/tasks` 成功响应体。
+- `SessionHistoryResponse`：会话完整 trace 查询响应体。
 - `ConfirmRequest`：危险操作确认请求体。
 - `ConfirmResponse`：危险操作确认响应体。
 - `Step`：计划中的单一步骤。

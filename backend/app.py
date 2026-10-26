@@ -13,12 +13,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from backend.agent.loop import AgentLoop
+from backend.agent.memory import SessionTrace, TracePersistenceError
 from backend.agent.schemas import (
     AgentEvent,
     ConfirmRequest,
     ConfirmResponse,
     EventStatus,
     EventType,
+    SessionHistoryResponse,
     TaskAccepted,
     TaskRequest,
 )
@@ -35,6 +37,7 @@ def _format_sse(event: AgentEvent) -> str:
 class SessionState:
     session_id: str
     task: str
+    trace: SessionTrace
     events: list[AgentEvent] = field(default_factory=list)
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     finished: bool = False
@@ -44,6 +47,10 @@ class SessionState:
     )
 
 
+class SessionBusyError(RuntimeError):
+    """Raised when a second turn starts before the current turn ends."""
+
+
 class SessionManager:
     """Own session state and hand-written Agent loop background tasks."""
 
@@ -51,10 +58,35 @@ class SessionManager:
         self._agent_loop = agent_loop
         self._sessions: dict[str, SessionState] = {}
 
-    def create_session(self, task: str) -> str:
-        session_id = str(uuid.uuid4())
-        state = SessionState(session_id=session_id, task=task)
-        self._sessions[session_id] = state
+    def create_session(self, task: str, session_id: str | None = None) -> str:
+        if session_id is None:
+            session_id = str(uuid.uuid4())
+            trace = SessionTrace(session_id)
+            state = SessionState(session_id=session_id, task=task, trace=trace)
+            self._sessions[session_id] = state
+        else:
+            trace = SessionTrace(session_id)
+            if not trace.exists():
+                raise KeyError("Session not found")
+
+            state = self._sessions.get(session_id)
+            if state is not None and state.worker and not state.worker.done():
+                raise SessionBusyError("Session is already running")
+
+            if state is None:
+                state = SessionState(
+                    session_id=session_id,
+                    task=task,
+                    trace=trace,
+                )
+                self._sessions[session_id] = state
+            else:
+                state.task = task
+                state.events.clear()
+                state.finished = False
+                state.pending_confirmations.clear()
+                state.worker = None
+
         state.worker = asyncio.create_task(
             self._run_session(state),
             name=f"agent-session-{session_id}",
@@ -85,6 +117,7 @@ class SessionManager:
         session_id: str,
         step_id: str,
         approved: bool,
+        message: str | None = None,
     ) -> bool:
         state = self.get_session(session_id)
         if state is None:
@@ -94,36 +127,64 @@ class SessionManager:
         if future is None or future.done():
             raise ValueError("Confirmation is not pending")
 
+        state.trace.append_state(
+            "confirmation_resolved",
+            step_id=step_id,
+            approved=approved,
+            message=message,
+        )
         future.set_result(approved)
         return True
 
     async def _run_session(self, state: SessionState) -> None:
+        terminal_status = "incomplete"
         try:
+            previous_context = state.trace.build_context()
+            state.trace.append_state("turn_started", task=state.task)
+
             async for event in self._agent_loop.run(
                 state.session_id,
                 state.task,
                 confirmation_requester=lambda step: self._request_confirmation(
                     state, step.id
                 ),
+                context_history=previous_context,
             ):
+                if event.type in {EventType.FINAL, EventType.ERROR}:
+                    terminal_status = event.status.value if event.status else "error"
                 await self._publish(state, event)
         except asyncio.CancelledError:
+            terminal_status = "cancelled"
             raise
         except Exception as exc:
-            await self._publish(
-                state,
-                AgentEvent(
-                    session_id=state.session_id,
-                    type=EventType.ERROR,
-                    title="执行失败",
-                    status=EventStatus.ERROR,
-                    message=f"Agent 执行异常：{exc}",
-                ),
+            terminal_status = "error"
+            error_event = AgentEvent(
+                session_id=state.session_id,
+                type=EventType.ERROR,
+                title="执行失败",
+                status=EventStatus.ERROR,
+                message=f"Agent 执行异常：{exc}",
             )
+            try:
+                await self._publish(state, error_event)
+            except TracePersistenceError:
+                await self._append_event(state, error_event)
         finally:
+            try:
+                state.trace.append_state(
+                    "turn_finished",
+                    status=terminal_status,
+                    event_count=len(state.events),
+                )
+            except TracePersistenceError:
+                pass
             await self._finish(state)
 
     async def _publish(self, state: SessionState, event: AgentEvent) -> None:
+        state.trace.append_event(event)
+        await self._append_event(state, event)
+
+    async def _append_event(self, state: SessionState, event: AgentEvent) -> None:
         async with state.condition:
             state.events.append(event)
             state.condition.notify_all()
@@ -196,7 +257,18 @@ def create_app(
 
     @app.post("/api/tasks", response_model=TaskAccepted, status_code=202)
     async def create_task(payload: TaskRequest) -> TaskAccepted:
-        session_id = manager.create_session(payload.task)
+        try:
+            session_id = manager.create_session(
+                payload.task,
+                session_id=payload.session_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Session not found") from exc
+        except SessionBusyError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Session is already running",
+            ) from exc
         return TaskAccepted(session_id=session_id)
 
     @app.post(
@@ -209,7 +281,12 @@ def create_app(
         payload: ConfirmRequest,
     ) -> ConfirmResponse:
         try:
-            manager.resolve_confirmation(session_id, step_id, payload.approved)
+            manager.resolve_confirmation(
+                session_id,
+                step_id,
+                payload.approved,
+                message=payload.message,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Session not found") from exc
         except ValueError as exc:
@@ -217,12 +294,39 @@ def create_app(
                 status_code=409,
                 detail="Confirmation is not pending",
             ) from exc
+        except TracePersistenceError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to persist confirmation",
+            ) from exc
 
         return ConfirmResponse(
             session_id=session_id,
             step_id=step_id,
             approved=payload.approved,
         )
+
+    @app.get(
+        "/api/sessions/{session_id}",
+        response_model=SessionHistoryResponse,
+    )
+    async def get_session_history(session_id: str) -> SessionHistoryResponse:
+        try:
+            trace = SessionTrace(session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="Session not found") from exc
+
+        if not trace.exists():
+            raise HTTPException(status_code=404, detail="Session not found")
+        try:
+            records = trace.read_records()
+        except TracePersistenceError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to read session trace",
+            ) from exc
+
+        return SessionHistoryResponse(session_id=session_id, records=records)
 
     @app.get("/api/stream/{session_id}")
     async def stream_task(session_id: str) -> StreamingResponse:
