@@ -10,7 +10,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from copy import deepcopy
 from typing import Any
 
-from backend.agent.executor import execute_step, is_dangerous_tool
+from backend.agent.executor import (
+    PathSandboxError,
+    ToolExecutionError,
+    execute_step,
+    is_dangerous_tool,
+)
 from backend.agent.schemas import AgentEvent, EventStatus, EventType, Step
 from backend.llm.client import LLMClient
 
@@ -193,8 +198,23 @@ class AgentLoop:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if isinstance(exc, ToolExecutionError):
+                    error_code = exc.code
+                    error_detail = exc.detail
+                elif isinstance(exc, PathSandboxError):
+                    error_code = "SANDBOX_VIOLATION"
+                    error_detail = {"message": str(exc)}
+                else:
+                    error_code = "TOOL_ERROR"
+                    error_detail = {"type": type(exc).__name__}
+
                 observation = {
-                    "error": str(exc),
+                    "ok": False,
+                    "error": {
+                        "code": error_code,
+                        "message": str(exc),
+                        "detail": error_detail,
+                    },
                     "step_id": step.id,
                     "tool": step.tool,
                 }
@@ -215,7 +235,7 @@ class AgentLoop:
                     title=step.title,
                     tool=step.tool,
                     status=EventStatus.ERROR,
-                    message=f"{step.title}执行失败",
+                    message=str(exc),
                     artifact=observation,
                 )
 

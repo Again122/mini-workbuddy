@@ -8,6 +8,7 @@
 - 所有时间戳均为 ISO 8601 字符串；后端生成的时间使用 UTC，例如 `2026-10-26T10:30:00.123456+00:00`。
 - SSE 事件对象中的 10 个字段始终存在。没有值的字段必须显式返回 `null`，前端不应依赖字段缺省。
 - 设置 `LLM_MOCK=1` 时使用确定性 Mock 计划；否则使用 `.env` 中配置的 OpenAI 兼容模型。
+- A 的 FastAPI 应用在 `/` 同源托管 `frontend/`；前端默认使用 `location.origin` 连接 API。
 
 ## 2. 创建任务
 
@@ -157,7 +158,19 @@ data: {"session_id":"...","type":"step_start",...}
 | `steps[].args` | object | 传给工具的参数 |
 | `steps[].reason` | string | 选择该步骤的原因 |
 
-Mock 模式的固定工具顺序为：
+真实工具注册表共提供 9 个工具：
+
+1. `list_files`
+2. `read_csv`
+3. `read_text`
+4. `clean_data`
+5. `compute_stats`
+6. `make_chart`
+7. `render_report`
+8. `export_zip`
+9. `write_file`
+
+Mock 模式的固定计划只使用其中 5 个：
 
 1. `read_csv`
 2. `clean_data`

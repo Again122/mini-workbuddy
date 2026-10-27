@@ -25,12 +25,15 @@ DEFAULT_MAX_CONTEXT_CHARS = 12000
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 120.0
 
 TOOL_CATALOG: dict[str, str] = {
-    "read_csv": "读取 CSV 文件。args 示例：{\"path\":\"data/sales.csv\"}",
-    "clean_data": "清洗数据，处理空值和重复记录。args 示例：{\"input_step\":\"step-1\",\"dropna\":true}",
-    "compute_stats": "统计汇总数据。args 示例：{\"group_by\":\"region\",\"metric\":\"sales\"}",
-    "make_chart": "生成图表。args 示例：{\"input_step\":\"step-3\",\"chart_type\":\"bar\"}",
-    "render_report": "生成最终报告。args 示例：{\"input_steps\":[\"step-3\",\"step-4\"],\"format\":\"markdown\"}",
-    "write_file": "写入文本文件，执行前会请求用户确认。args 示例：{\"path\":\"artifacts/report.md\",\"content\":\"# 报告\"}",
+    "list_files": "列出工作区文件。args 示例：{\"path\":\"data\",\"recursive\":false,\"pattern\":\"*.csv\"}",
+    "read_csv": "读取 CSV 摘要。args 示例：{\"path\":\"data/sales.csv\"}",
+    "read_text": "读取文本文件。args 示例：{\"path\":\"data/notes.txt\",\"max_chars\":20000}",
+    "clean_data": "清洗 CSV。args 示例：{\"input_step\":\"step-1\",\"dropna\":true,\"deduplicate\":true}",
+    "compute_stats": "数值统计与分组聚合。args 示例：{\"input_step\":\"step-2\",\"group_by\":\"region\",\"metric\":\"sales\"}",
+    "make_chart": "生成 SVG 图表。args 示例：{\"input_step\":\"step-3\",\"chart_type\":\"bar\",\"x\":\"region\",\"y\":\"sales\"}",
+    "render_report": "生成 HTML/Markdown 报告。args 示例：{\"input_steps\":[\"step-3\",\"step-4\"],\"format\":\"html\",\"output\":\"output/report.html\"}",
+    "export_zip": "打包产物为 ZIP。args 示例：{\"files\":[\"output/report.html\"],\"output_path\":\"output/bundle.zip\"}",
+    "write_file": "写入文本文件，执行前会请求用户确认。args 示例：{\"path\":\"output/report.md\",\"content\":\"# 报告\"}",
 }
 
 _TOOL_LINES = "\n".join(
@@ -86,7 +89,11 @@ MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (
         "id": "step-3",
         "title": "统计销售额",
         "tool": "compute_stats",
-        "args": {"group_by": "region", "metric": "sales"},
+        "args": {
+            "input_step": "step-2",
+            "group_by": "region",
+            "metric": "sales",
+        },
         "reason": "按区域汇总销售额，形成可展示的数据结论",
     },
     {
@@ -102,8 +109,8 @@ MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (
         "tool": "render_report",
         "args": {
             "input_steps": ["step-3", "step-4"],
-            "format": "markdown",
-            "output": "artifacts/sales_report.md",
+            "format": "html",
+            "output": "artifacts/sales_report.html",
         },
         "reason": "汇总分析结论和图表，交付最终报告",
     },

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.agent.loop import AgentLoop
 from backend.agent.memory import SESSIONS_ROOT, SessionTrace, TracePersistenceError
@@ -33,6 +34,7 @@ from backend.llm.client import LLMClient
 logger = logging.getLogger("miniworkbuddy.api")
 WORKSPACE_ROOT = SESSIONS_ROOT.parent
 OUTPUT_ROOT = (WORKSPACE_ROOT / "output").resolve()
+FRONTEND_DIR = (Path(__file__).resolve().parents[1] / "frontend").resolve()
 
 
 def _resolve_artifact_file(session_id: str, filename: str) -> Path:
@@ -431,7 +433,22 @@ def create_app(
             },
         )
 
+    if FRONTEND_DIR.is_dir():
+        # Mount last so /api, /docs and /openapi.json keep priority.
+        app.mount(
+            "/",
+            StaticFiles(directory=str(FRONTEND_DIR), html=True),
+            name="frontend",
+        )
+
     return app
 
 
 app = create_app()
+from fastapi.staticfiles import StaticFiles
+import os
+
+# 注意：这一段代码必须放在文件的最末尾，所有 API 路由定义完之后
+frontend_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend")
+if os.path.exists(frontend_dir):
+    app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")

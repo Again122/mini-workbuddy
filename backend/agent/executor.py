@@ -48,13 +48,25 @@ _PATH_KEYS = {
 class ToolExecutionError(RuntimeError):
     """Raised when a tool cannot be resolved or executed."""
 
-    def __init__(self, tool: str, message: str) -> None:
+    def __init__(
+        self,
+        tool: str,
+        message: str,
+        *,
+        code: str = "TOOL_ERROR",
+        detail: dict[str, Any] | None = None,
+    ) -> None:
         self.tool = tool
+        self.code = code
+        self.detail = detail or {}
         super().__init__(f"工具 {tool} 执行失败：{message}")
 
 
 class ToolNotFoundError(ToolExecutionError):
     """Raised when a plan references an unavailable tool."""
+
+    def __init__(self, tool: str, message: str) -> None:
+        super().__init__(tool, message, code="TOOL_NOT_FOUND")
 
 
 class PathSandboxError(ValueError):
@@ -64,7 +76,21 @@ class PathSandboxError(ValueError):
 def is_dangerous_tool(tool_name: str) -> bool:
     """Return whether a tool must wait for explicit user confirmation."""
 
-    return tool_name in DANGEROUS_TOOLS
+    if tool_name in DANGEROUS_TOOLS:
+        return True
+
+    registry = _load_registry_module()
+    if registry is None:
+        return False
+
+    getter = getattr(registry, "get_tool_meta", None)
+    if not callable(getter):
+        return False
+    try:
+        metadata = getter(tool_name)
+    except Exception:
+        return False
+    return bool(isinstance(metadata, dict) and metadata.get("dangerous"))
 
 
 def resolve_workspace_path(raw_path: str) -> Path:
@@ -270,6 +296,22 @@ async def execute_step(step: Step) -> dict[str, Any]:
     except PathSandboxError:
         raise
     except Exception as exc:
-        raise ToolExecutionError(step.tool, str(exc)) from exc
+        raise ToolExecutionError(
+            step.tool,
+            str(exc),
+            code=getattr(exc, "code", "TOOL_ERROR"),
+            detail=getattr(exc, "detail", {}),
+        ) from exc
 
-    return _normalize_artifact(result)
+    artifact = _normalize_artifact(result)
+    if artifact.get("ok") is False:
+        error = artifact.get("error")
+        if not isinstance(error, dict):
+            error = {}
+        raise ToolExecutionError(
+            step.tool,
+            str(error.get("message") or "工具返回失败"),
+            code=str(error.get("code") or "TOOL_ERROR"),
+            detail=error.get("detail") if isinstance(error.get("detail"), dict) else {},
+        )
+    return artifact

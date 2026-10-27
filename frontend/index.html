@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MiniWorkBuddy</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>MiniWorkBuddy</h1>
+    </div>
+    <div class="meta">
+      <label class="field-inline">
+        <span>后端地址</span>
+        <input id="baseUrl" type="text" value="http://127.0.0.1:8000" spellcheck="false">
+      </label>
+      <div id="conn" class="conn conn-idle">
+        <span class="conn-dot"></span><span id="connText">未连接</span>
+      </div>
+    </div>
+  </header>
+
+  <section class="composer">
+    <div class="session-row">
+      <label class="session-field">
+        <span>会话 ID</span>
+        <input id="sessionId" type="text" placeholder="留空创建新会话；填写已有 ID 可继续多轮" spellcheck="false">
+      </label>
+      <button id="newSessionBtn" class="btn btn-ghost btn-small">新会话</button>
+    </div>
+    <textarea id="task" rows="3" placeholder="描述你的任务，例如：读取 data/sales.csv，按产品汇总本周销量并生成图表"></textarea>
+    <div class="composer-actions">
+      <span class="hint" id="sessionHint"></span>
+      <button id="stopBtn" class="btn btn-ghost" disabled>停止</button>
+      <button id="runBtn" class="btn btn-primary">开始执行</button>
+    </div>
+  </section>
+
+  <section id="confirm" class="confirm" hidden>
+    <div class="confirm-head">
+      <span class="confirm-badge">危险操作</span>
+      <span id="confirmTitle" class="confirm-title">需要确认</span>
+    </div>
+    <pre id="confirmBody" class="confirm-body"></pre>
+    <div class="confirm-actions">
+      <button id="rejectBtn" class="btn btn-ghost">拒绝</button>
+      <button id="approveBtn" class="btn btn-approve">允许执行</button>
+    </div>
+  </section>
+
+  <section class="stream-wrap">
+    <div class="stream-head">
+      <h2>事件流</h2>
+      <span class="counter" id="counter">0 条</span>
+    </div>
+    <ol id="stream" class="stream">
+      <li class="empty">还没有事件。输入任务后点击「开始执行」。</li>
+    </ol>
+  </section>
+
+</div>
+<script src="app.js"></script>
+</body>
+</html>
