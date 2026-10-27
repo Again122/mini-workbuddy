@@ -131,6 +131,8 @@ data: {"session_id":"...","type":"step_start",...}
 
 ```json
 {
+  "is_chat": false,
+  "reply_content": null,
   "goal": "分析销售数据，统计各区域销售额并生成图表和报告",
   "steps": [
     {
@@ -150,8 +152,10 @@ data: {"session_id":"...","type":"step_start",...}
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `goal` | string | 本次任务目标 |
-| `steps` | array | 有序执行步骤 |
+| `is_chat` | boolean | `true` 表示闲聊回复；`false` 表示需要执行任务 |
+| `reply_content` | string \| null | 闲聊回复文本；任务模式为 `null` |
+| `goal` | string | 本次任务目标；闲聊模式为空字符串 |
+| `steps` | array | 有序执行步骤；闲聊模式为空数组 |
 | `steps[].id` | string | 会话内唯一的步骤 ID |
 | `steps[].title` | string | 步骤展示名称 |
 | `steps[].tool` | string | 要执行的工具名 |
@@ -184,7 +188,34 @@ Mock 模式的固定计划只使用其中 5 个：
 
 所有文件路径参数均以 `backend/workspace/` 为根目录，禁止绝对路径和包含 `..` 的路径穿越。
 
-### 3.3 完整事件序列
+### 3.3 闲聊与任务分流
+
+LLM 返回的 Plan 必须包含 `is_chat` 字段：
+
+- `is_chat: true`：输入为闲聊、问候、身份询问等，不生成步骤。主循环直接发送一个 `final` 事件，不经过 Executor。
+- `is_chat: false`：输入为执行任务，按原有 `plan → step_start → tool_result → final` 流程执行。
+
+闲聊 final 示例：
+
+```json
+{
+  "session_id": "3c0f2f94-0e3b-4ef5-8ed7-31cc0ad779a7",
+  "type": "final",
+  "step_id": null,
+  "title": "MiniWorkBuddy",
+  "tool": null,
+  "args": null,
+  "status": "success",
+  "message": "你好！我是 MiniWorkBuddy。",
+  "artifact": {
+    "is_chat": true,
+    "reply_content": "你好！我是 MiniWorkBuddy。"
+  },
+  "timestamp": "2026-10-27T10:30:00+00:00"
+}
+```
+
+### 3.4 完整事件序列
 
 Mock 模式一次成功任务至少产生以下事件：
 
@@ -207,7 +238,7 @@ data: {"session_id":"s-1","type":"final","step_id":null,"title":"任务完成","
 
 ```
 
-### 3.4 确认危险操作
+### 3.5 确认危险操作
 
 当 SSE 中出现 `need_confirm` 事件时，Agent 主循环已经挂起，不会执行该工具。前端应调用：
 
@@ -248,7 +279,7 @@ data: {"session_id":"s-1","type":"final","step_id":null,"title":"任务完成","
 确认为 `true` 后，主循环继续执行并发送对应的 `tool_result`。确认为 `false` 后，主循环发送 `tool_result(skipped)` 和 `final(skipped)` 并结束会话。
 
 
-### 3.5 Trace 持久化与会话查询
+### 3.6 Trace 持久化与会话查询
 
 每个会话的执行记录以 JSONL 保存到：
 
@@ -302,7 +333,7 @@ backend/workspace/sessions/{session_id}/trace.jsonl
 - `500 Internal Server Error`：trace 读取失败。
 
 
-### 3.6 鲁棒性与超时
+### 3.7 鲁棒性与超时
 
 - Agent 主循环中的未预期异常会转换为 SSE `error` 事件，不会使 uvicorn 进程退出。
 - FastAPI 未捕获异常统一返回结构化 500：

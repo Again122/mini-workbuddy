@@ -40,14 +40,34 @@ _TOOL_LINES = "\n".join(
     f"- {name}: {description}" for name, description in TOOL_CATALOG.items()
 )
 
-SYSTEM_PROMPT = f"""你是 MiniWorkBuddy 的规划器。根据用户任务生成可执行的 JSON 计划。
+SYSTEM_PROMPT = f"""你是 MiniWorkBuddy 的意图识别器与规划器。请先判断用户输入是“闲聊”还是“执行任务”。
 
-可用工具（只能使用以下工具名）：
+可用工具（任务模式只能使用以下工具名）：
 {_TOOL_LINES}
 
 输出必须是一个 JSON 对象，不得包含 Markdown、代码围栏、解释或任何额外文本。
-严格使用此结构：
+
+如果用户输入的是闲聊、问候、身份询问、感谢、告别，或与执行任务无关的内容：
+- 不要生成步骤。
+- 直接回复一段友好、简洁的文本。
+- 返回 is_chat: true 和 reply_content。
+
+闲聊输出结构：
 {{
+  "is_chat": true,
+  "reply_content": "你的回复",
+  "goal": "",
+  "steps": []
+}}
+
+如果用户输入的是需要工具执行的任务：
+- 返回 is_chat: false。
+- 生成 goal 和 steps。
+
+任务输出结构：
+{{
+  "is_chat": false,
+  "reply_content": null,
   "goal": "任务目标",
   "steps": [
     {{
@@ -61,13 +81,14 @@ SYSTEM_PROMPT = f"""你是 MiniWorkBuddy 的规划器。根据用户任务生成
 }}
 
 约束：
-1. steps 数量必须在 1 到 {MAX_PLAN_STEPS} 之间。
-2. step id 必须唯一并使用 step-1、step-2 这样的格式。
-3. tool 必须是上方清单中的工具名，args 必须是 JSON 对象。
-4. 文件路径必须位于工作区内，不得使用 ../ 或绝对路径。
-5. 不要虚构不存在的文件，也不要输出计划以外的字段。
-6. 只规划任务，不要声称已经执行工具。
-7. write_file 属于危险操作，执行前必须由用户确认。
+1. is_chat 为 false 时，steps 数量必须在 1 到 {MAX_PLAN_STEPS} 之间。
+2. is_chat 为 true 时，steps 必须为空数组，reply_content 必须非空。
+3. step id 必须唯一并使用 step-1、step-2 这样的格式。
+4. tool 必须是上方清单中的工具名，args 必须是 JSON 对象。
+5. 文件路径必须位于工作区内，不得使用 ../ 或绝对路径。
+6. 不要虚构不存在的文件，也不要输出契约以外的字段。
+7. 只规划任务，不要声称已经执行工具。
+8. write_file 属于危险操作，执行前必须由用户确认。
 """
 
 MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (
@@ -121,10 +142,45 @@ class LLMResponseError(RuntimeError):
     """Raised after all JSON or provider retry attempts are exhausted."""
 
 
-def build_mock_plan(goal: str) -> dict[str, Any]:
-    """Build the deterministic mock plan while preserving the user goal."""
+def _mock_chat_reply(text: str) -> str | None:
+    normalized = re.sub(r"\s+", "", text.strip().lower())
+    if not normalized:
+        return None
 
-    return {"goal": goal, "steps": deepcopy(list(MOCK_PLAN_STEPS))}
+    identity = re.compile(r"^(你是谁|你叫什么|你能做什么|介绍一下你自己|whoareyou|whatcanyoudo)[?？!！。,.，]*$")
+    greeting = re.compile(r"^(你好|您好|嗨|哈喽|hi|hello|hey|早上好|下午好|晚上好)[!！。,.，?？~～]*$")
+    thanks = re.compile(r"^(谢谢|感谢|多谢|thanks|thankyou)[!！。,.，?？~～]*$")
+    farewell = re.compile(r"^(再见|拜拜|bye|goodbye)[!！。,.，?？~～]*$")
+
+    if identity.match(normalized):
+        return "我是 MiniWorkBuddy，一个可以规划并执行数据处理、统计分析、图表生成和报告输出的 AI 工作助手。"
+    if greeting.match(normalized):
+        return "你好！我是 MiniWorkBuddy。你可以让我读取数据、分析统计、生成图表或输出报告。"
+    if thanks.match(normalized):
+        return "不客气！如果有新的数据处理或报告任务，随时告诉我。"
+    if farewell.match(normalized):
+        return "再见，期待下次继续帮你完成任务。"
+    return None
+
+
+def build_mock_plan(goal: str) -> dict[str, Any]:
+    """Build a deterministic task plan or a local mock conversational reply."""
+
+    chat_reply = _mock_chat_reply(goal)
+    if chat_reply is not None:
+        return {
+            "is_chat": True,
+            "reply_content": chat_reply,
+            "goal": "",
+            "steps": [],
+        }
+
+    return {
+        "is_chat": False,
+        "reply_content": None,
+        "goal": goal,
+        "steps": deepcopy(list(MOCK_PLAN_STEPS)),
+    }
 
 
 def _load_dotenv(path: Path | None = None) -> None:
@@ -331,6 +387,9 @@ class LLMClient:
                 raw_response = await self._request_completion(messages)
                 cleaned = _extract_json_object(raw_response)
                 plan = Plan.model_validate_json(cleaned)
+
+                if plan.is_chat:
+                    return plan
 
                 if not 1 <= len(plan.steps) <= MAX_PLAN_STEPS:
                     raise ValueError(

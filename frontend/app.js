@@ -26,6 +26,9 @@
     conn: document.getElementById('conn'),
     connText: document.getElementById('connText'),
     sessionHint: document.getElementById('sessionHint'),
+    executionProgress: document.getElementById('executionProgress'),
+    executionToggleBtn: document.getElementById('executionToggleBtn'),
+    executionProcess: document.getElementById('execution-process-container'),
     confirm: document.getElementById('confirm'),
     confirmTitle: document.getElementById('confirmTitle'),
     confirmBody: document.getElementById('confirmBody'),
@@ -37,6 +40,10 @@
   var count = 0;
   var seen = Object.create(null);
   var TERMINAL = { final: true, error: true, done: true };
+  var executionStepCount = 0;
+  var completedStepCount = 0;
+  var plannedStepCount = 0;
+  var executionProcessExpanded = false;
 
   /* ---------- 工具函数 ---------- */
 
@@ -118,10 +125,271 @@
 
   /* ---------- 渲染 ---------- */
 
+  function getFinalNarration(ev) {
+    var artifact = ev.artifact;
+    var candidates = [];
+
+    if (artifact && typeof artifact === 'object') {
+      candidates.push(artifact.conclusion, artifact.summary, artifact.narrative);
+      if (artifact.report && typeof artifact.report === 'object') {
+        candidates.push(artifact.report.conclusion, artifact.report.summary);
+      }
+      if (artifact.data && typeof artifact.data === 'object') {
+        candidates.push(artifact.data.conclusion, artifact.data.summary);
+      }
+    }
+    candidates.push(ev.message);
+
+    for (var i = 0; i < candidates.length; i += 1) {
+      if (typeof candidates[i] === 'string' && candidates[i].trim()) {
+        return candidates[i];
+      }
+    }
+    return '任务已完成';
+  }
+
+  function tokenizeTypewriterHtml(text) {
+    var source = String(text || '');
+    var tokens = [];
+    var index = 0;
+
+    while (index < source.length) {
+      if (source.charAt(index) === '<') {
+        var tagEnd = -1;
+
+        if (source.slice(index, index + 4) === '<!--') {
+          var commentEnd = source.indexOf('-->', index + 4);
+          if (commentEnd !== -1) tagEnd = commentEnd + 2;
+        } else {
+          var quote = null;
+          for (var cursor = index + 1; cursor < source.length; cursor += 1) {
+            var char = source.charAt(cursor);
+            if (quote) {
+              if (char === quote && source.charAt(cursor - 1) !== '\\') quote = null;
+            } else if (char === '"' || char === "'") {
+              quote = char;
+            } else if (char === '>') {
+              tagEnd = cursor;
+              break;
+            }
+          }
+        }
+
+        if (tagEnd !== -1) {
+          tokens.push({ type: 'html', value: source.slice(index, tagEnd + 1) });
+          index = tagEnd + 1;
+          continue;
+        }
+      }
+
+      if (source.charAt(index) === '&') {
+        var entity = source.slice(index).match(/^&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);/);
+        if (entity) {
+          tokens.push({ type: 'html', value: entity[0] });
+          index += entity[0].length;
+          continue;
+        }
+      }
+
+      tokens.push({ type: 'text', value: source.charAt(index) });
+      index += 1;
+    }
+
+    return tokens;
+  }
+
+  function typewriterEffect(element, text, speed) {
+    if (!element) return null;
+
+    if (element.__typewriterTimer) {
+      window.clearInterval(element.__typewriterTimer);
+    }
+
+    var tokens = tokenizeTypewriterHtml(text);
+    var index = 0;
+    var rendered = '';
+    var delay = Math.max(1, Number(speed) || 30);
+
+    element.innerHTML = '';
+    element.classList.add('is-typing');
+    element.setAttribute('aria-live', 'polite');
+
+    if (!tokens.length) {
+      element.classList.remove('is-typing');
+      return null;
+    }
+
+    var timer = window.setInterval(function () {
+      // HTML tags are appended atomically with the next visible character.
+      while (index < tokens.length && tokens[index].type === 'html') {
+        rendered += tokens[index].value;
+        index += 1;
+      }
+
+      if (index < tokens.length) {
+        rendered += tokens[index].value;
+        index += 1;
+      }
+
+      element.innerHTML = rendered;
+
+      if (index >= tokens.length) {
+        window.clearInterval(timer);
+        element.__typewriterTimer = null;
+        element.classList.remove('is-typing');
+      }
+    }, delay);
+
+    element.__typewriterTimer = timer;
+    return timer;
+  }
+
+  function getChatReply(ev) {
+    if (!ev || ev.type !== 'final') return null;
+
+    var artifact = ev.artifact && typeof ev.artifact === 'object' ? ev.artifact : null;
+    var explicitReply = ev.reply || ev.reply_content ||
+      (artifact && (artifact.reply_content || artifact.reply));
+    var hasTaskResult = artifact && (
+      Array.isArray(artifact.artifacts) || Array.isArray(artifact.completed_steps)
+    );
+
+    if (artifact && artifact.is_chat === true) {
+      return explicitReply || ev.message || '你好，我是 MiniWorkBuddy。';
+    }
+    if (explicitReply) return explicitReply;
+    if (!hasTaskResult && typeof ev.message === 'string' && ev.message.trim()) {
+      return ev.message;
+    }
+    return null;
+  }
+
+  function renderChatReply(reply, ev) {
+    var main = document.querySelector('.main-shell');
+    if (!main) return;
+
+    var layer = document.getElementById('chat-response-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'chat-response-layer';
+      layer.className = 'chat-response-layer';
+      var streamWrap = main.querySelector('.stream-wrap');
+      main.insertBefore(layer, streamWrap || null);
+    }
+
+    var row = document.createElement('div');
+    row.className = 'chat-message-row chat-agent-row';
+    row.innerHTML =
+      '<div class="chat-avatar" aria-hidden="true">AI</div>' +
+      '<div class="chat-bubble-wrap">' +
+      '<div class="chat-author">MiniWorkBuddy' +
+      (ev.timestamp ? ' <span>· ' + escapeHtml(fmtTime(ev.timestamp)) + '</span>' : '') +
+      '</div>' +
+      '<div class="chat-bubble"><div class="chat-bubble-text" aria-live="polite"></div></div>' +
+      '</div>';
+
+    layer.appendChild(row);
+    var text = row.querySelector('.chat-bubble-text');
+    var safeReply = escapeHtml(String(reply)).replace(/\r?\n/g, '<br>');
+    typewriterEffect(text, safeReply, 30);
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  function setExecutionProgress(text, state) {
+    if (!els.executionProgress) return;
+    els.executionProgress.textContent = text;
+    els.executionProgress.classList.remove('is-active', 'is-done', 'is-error');
+    if (state) els.executionProgress.classList.add(state);
+  }
+
+  function resetExecutionProgress() {
+    executionStepCount = 0;
+    completedStepCount = 0;
+    plannedStepCount = 0;
+    setExecutionProgress('等待 Agent 执行...', '');
+  }
+
+  function updateExecutionProgress(ev) {
+    var type = ev.type || 'message';
+    var status = ev.status || '';
+
+    if (type === 'plan') {
+      if (ev.args && Array.isArray(ev.args.steps)) {
+        plannedStepCount = ev.args.steps.length;
+      }
+      setExecutionProgress(
+        plannedStepCount ? '计划已生成 · 共 ' + plannedStepCount + ' 步' : '计划已生成',
+        'is-active'
+      );
+      return;
+    }
+
+    if (type === 'step_start') {
+      executionStepCount += 1;
+      setExecutionProgress('已执行 ' + executionStepCount + ' 步...', 'is-active');
+      return;
+    }
+
+    if (type === 'tool_result') {
+      if (status === 'success') completedStepCount += 1;
+      var total = Math.max(plannedStepCount, executionStepCount, completedStepCount);
+      if (status === 'error') {
+        setExecutionProgress('步骤失败 · 已完成 ' + completedStepCount + ' / ' + total + ' 步', 'is-error');
+      } else {
+        setExecutionProgress('已完成 ' + completedStepCount + ' / ' + total + ' 步...', 'is-active');
+      }
+      return;
+    }
+
+    if (type === 'need_confirm') {
+      setExecutionProgress('等待确认 · 已执行 ' + executionStepCount + ' 步...', 'is-active');
+      return;
+    }
+
+    if (type === 'replan') {
+      setExecutionProgress('重新规划中 · 已执行 ' + executionStepCount + ' 步...', 'is-active');
+      return;
+    }
+
+    if (type === 'final') {
+      if (ev.artifact && ev.artifact.is_chat) {
+        setExecutionProgress('MiniWorkBuddy 已回复', 'is-done');
+      } else {
+        setExecutionProgress('执行完成 · 共 ' + Math.max(completedStepCount, executionStepCount) + ' 步', 'is-done');
+      }
+      return;
+    }
+
+    if (type === 'error') {
+      setExecutionProgress('执行异常 · 已执行 ' + executionStepCount + ' 步', 'is-error');
+      return;
+    }
+
+    if (type === 'done') setExecutionProgress('执行结束', 'is-done');
+  }
+
+  function setExecutionProcessExpanded(expanded) {
+    executionProcessExpanded = !!expanded;
+    if (els.executionProcess) {
+      els.executionProcess.classList.toggle('is-open', executionProcessExpanded);
+    }
+    if (els.executionToggleBtn) {
+      els.executionToggleBtn.classList.toggle('is-open', executionProcessExpanded);
+      els.executionToggleBtn.setAttribute('aria-expanded', executionProcessExpanded ? 'true' : 'false');
+    }
+  }
+
   function renderEvent(ev) {
     clearPlaceholder();
     count += 1;
     els.counter.textContent = count + ' 条';
+    updateExecutionProgress(ev);
+
+    var chatReply = getChatReply(ev);
+    if (chatReply !== null) {
+      renderChatReply(chatReply, ev);
+      return;
+    }
 
     var li = document.createElement('li');
 
@@ -144,6 +412,7 @@
     var msg = ev.message || '';
     var tool = ev.tool || '';
     var artifact = ev.artifact;
+    var finalNarration = type === 'final' ? getFinalNarration(ev) : '';
 
     var html = '';
     html += '<div class="ev-top">';
@@ -160,7 +429,9 @@
     }
     html += '</div>';
 
-    if (msg) {
+    if (type === 'final') {
+      html += '<div class="ev-msg ev-final-message" aria-live="polite"></div>';
+    } else if (msg) {
       html += '<div class="ev-msg">' + escapeHtml(msg) + '</div>';
     }
 
@@ -189,6 +460,13 @@
 
     li.innerHTML = html;
     els.stream.appendChild(li);
+
+    if (type === 'final') {
+      var finalMessage = li.querySelector('.ev-final-message');
+      var safeNarration = escapeHtml(finalNarration).replace(/\r?\n/g, '<br>');
+      typewriterEffect(finalMessage, safeNarration, 30);
+    }
+
     li.scrollIntoView({ block: 'nearest' });
   }
 
@@ -450,6 +728,7 @@
     seen = Object.create(null);
     count = 0;
     els.counter.textContent = '0 条';
+    resetExecutionProgress();
 
     createSession(task)
       .then(function (sessionId) {
@@ -461,6 +740,12 @@
         els.stopBtn.disabled = true;
       });
   });
+
+  if (els.executionToggleBtn) {
+    els.executionToggleBtn.addEventListener('click', function () {
+      setExecutionProcessExpanded(!executionProcessExpanded);
+    });
+  }
 
   els.stopBtn.addEventListener('click', function () {
     stopStream();

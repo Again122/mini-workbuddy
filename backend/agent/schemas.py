@@ -104,15 +104,27 @@ class Step(BaseModel):
 
 
 class Plan(BaseModel):
-    """Structured plan returned by the LLM client."""
+    """Structured task plan or conversational reply returned by the LLM."""
 
     model_config = ConfigDict(extra="forbid")
 
-    goal: str = Field(min_length=1)
-    steps: list[Step]
+    goal: str = Field(default="")
+    steps: list[Step] = Field(default_factory=list)
+    is_chat: bool = False
+    reply_content: str | None = None
 
     @model_validator(mode="after")
-    def step_ids_must_be_unique(self) -> "Plan":
+    def validate_plan_kind(self) -> "Plan":
+        if self.is_chat:
+            if not self.reply_content or not self.reply_content.strip():
+                raise ValueError("chat responses require reply_content")
+            if self.steps:
+                raise ValueError("chat responses must not contain steps")
+            return self
+
+        if not self.goal.strip():
+            raise ValueError("task plans require a non-empty goal")
+
         step_ids = [step.id for step in self.steps]
         if len(step_ids) != len(set(step_ids)):
             raise ValueError("step ids must be unique")

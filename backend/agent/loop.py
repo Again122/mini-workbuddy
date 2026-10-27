@@ -89,6 +89,28 @@ class AgentLoop:
             yield self._error_event(session_id, f"生成计划失败：{exc}")
             return
 
+        if plan.is_chat:
+            reply = plan.reply_content or "你好，我是 MiniWorkBuddy。"
+            history.append(
+                {
+                    "role": "assistant",
+                    "type": "chat",
+                    "content": reply,
+                }
+            )
+            yield AgentEvent(
+                session_id=session_id,
+                type=EventType.FINAL,
+                title="MiniWorkBuddy",
+                status=EventStatus.SUCCESS,
+                message=reply,
+                artifact={
+                    "is_chat": True,
+                    "reply_content": reply,
+                },
+            )
+            return
+
         history.append(
             {
                 "role": "assistant",

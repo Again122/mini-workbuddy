@@ -3,65 +3,139 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MiniWorkBuddy</title>
+<meta name="theme-color" content="#090b11">
+<title>MiniWorkBuddy · AI Agent Workspace</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div class="ambient ambient-one" aria-hidden="true"></div>
+<div class="ambient ambient-two" aria-hidden="true"></div>
 <div class="app">
 
   <header class="topbar">
     <div class="brand">
-      <span class="dot"></span>
-      <h1>MiniWorkBuddy</h1>
+      <div class="logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M9.2 9.6h13.6M9.2 16h8.9M9.2 22.4h6.1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M22.8 18.7v7.1M19.3 22.2h7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          <circle cx="25.4" cy="7.2" r="2.4" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="brand-copy">
+        <h1>MiniWorkBuddy</h1>
+        <p>AI Agent Workspace</p>
+      </div>
+      <span class="dot" aria-hidden="true"></span>
     </div>
     <div class="meta">
+      <div class="system-ready">
+        <span class="system-ready-dot" aria-hidden="true"></span>
+        <span>System Ready</span>
+      </div>
       <label class="field-inline">
-        <span>后端地址</span>
-        <input id="baseUrl" type="text" value="http://127.0.0.1:8000" spellcheck="false">
+        <span>API</span>
+        <input id="baseUrl" type="text" value="http://127.0.0.1:8000" spellcheck="false" aria-label="后端地址">
       </label>
       <div id="conn" class="conn conn-idle">
-        <span class="conn-dot"></span><span id="connText">未连接</span>
+        <span class="conn-dot"></span><span id="connText">系统就绪</span>
       </div>
     </div>
   </header>
 
-  <section class="composer">
-    <div class="session-row">
-      <label class="session-field">
-        <span>会话 ID</span>
-        <input id="sessionId" type="text" placeholder="留空创建新会话；填写已有 ID 可继续多轮" spellcheck="false">
-      </label>
-      <button id="newSessionBtn" class="btn btn-ghost btn-small">新会话</button>
-    </div>
-    <textarea id="task" rows="3" placeholder="描述你的任务，例如：读取 data/sales.csv，按产品汇总本周销量并生成图表"></textarea>
-    <div class="composer-actions">
-      <span class="hint" id="sessionHint"></span>
-      <button id="stopBtn" class="btn btn-ghost" disabled>停止</button>
-      <button id="runBtn" class="btn btn-primary">开始执行</button>
-    </div>
-  </section>
+  <main class="main-shell">
+    <section id="confirm" class="confirm" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <div class="confirm-card">
+        <div class="confirm-glow" aria-hidden="true"></div>
+        <div class="confirm-head">
+          <span class="confirm-badge">DANGER ZONE</span>
+          <span id="confirmTitle" class="confirm-title">需要确认</span>
+        </div>
+        <p class="confirm-intro">Agent 即将执行可能修改文件的敏感操作，请检查参数后决定是否继续。</p>
+        <pre id="confirmBody" class="confirm-body"></pre>
+        <div class="confirm-actions">
+          <button id="rejectBtn" class="btn btn-ghost" type="button">拒绝</button>
+          <button id="approveBtn" class="btn btn-approve" type="button">允许执行</button>
+        </div>
+      </div>
+    </section>
 
-  <section id="confirm" class="confirm" hidden>
-    <div class="confirm-head">
-      <span class="confirm-badge">危险操作</span>
-      <span id="confirmTitle" class="confirm-title">需要确认</span>
-    </div>
-    <pre id="confirmBody" class="confirm-body"></pre>
-    <div class="confirm-actions">
-      <button id="rejectBtn" class="btn btn-ghost">拒绝</button>
-      <button id="approveBtn" class="btn btn-approve">允许执行</button>
-    </div>
-  </section>
+    <section class="stream-wrap">
+      <div class="stream-head">
+        <div class="section-heading">
+          <span class="eyebrow">Live Trace</span>
+          <h2>执行时间线</h2>
+          <p>实时查看规划、工具调用、确认和最终交付物。</p>
+        </div>
+        <div class="stream-actions">
+          <span id="executionProgress" class="execution-progress" aria-live="polite">等待 Agent 执行...</span>
+          <button id="executionToggleBtn" class="btn btn-ghost btn-small execution-toggle" type="button" aria-expanded="false" aria-controls="execution-process-container">
+            <span>展开/收起执行过程</span>
+            <span class="execution-chevron" aria-hidden="true">⌄</span>
+          </button>
+          <span class="counter" id="counter">0 条</span>
+        </div>
+      </div>
+      <div id="execution-process-container" class="execution-process">
+        <ol id="stream" class="stream">
+          <li class="empty">
+            <span class="empty-icon" aria-hidden="true">✦</span>
+            <strong>等待任务</strong>
+            <span>输入任务后点击「开始执行」，Agent 的每一步都会显示在这里。</span>
+          </li>
+        </ol>
+      </div>
+    </section>
+  </main>
 
-  <section class="stream-wrap">
-    <div class="stream-head">
-      <h2>事件流</h2>
-      <span class="counter" id="counter">0 条</span>
-    </div>
-    <ol id="stream" class="stream">
-      <li class="empty">还没有事件。输入任务后点击「开始执行」。</li>
-    </ol>
-  </section>
+  <div class="composer-dock">
+    <section class="composer">
+      <div class="composer-head">
+        <div class="section-heading">
+          <span class="eyebrow">New Task</span>
+          <h2>告诉 Agent 你想完成什么</h2>
+          <p>描述目标即可，规划、工具调用和结果汇总由 Agent 自动完成。</p>
+        </div>
+        <span class="shortcut" aria-hidden="true"><kbd>Ctrl</kbd><span>+</span><kbd>Enter</kbd></span>
+      </div>
+
+      <div class="session-row">
+        <label class="session-field">
+          <span>会话 ID</span>
+          <input id="sessionId" type="text" placeholder="留空创建新会话；填写已有 ID 可继续多轮" spellcheck="false">
+        </label>
+        <button id="newSessionBtn" class="btn btn-ghost btn-small" type="button">
+          <span class="btn-icon" aria-hidden="true">＋</span>
+          <span>新会话</span>
+        </button>
+      </div>
+
+      <div class="textarea-shell">
+        <textarea id="task" rows="4" placeholder="例如：读取 data/sales.csv，按区域统计销售额，生成图表并输出 HTML 报告"></textarea>
+        <div class="textarea-footer">
+          <span class="textarea-hint"><span class="spark" aria-hidden="true">✦</span> 支持数据分析、图表、报告和多轮任务</span>
+          <span class="model-pill">Agent Mode</span>
+        </div>
+      </div>
+
+      <div class="composer-actions">
+        <span class="hint" id="sessionHint"></span>
+        <button id="stopBtn" class="btn btn-ghost" type="button" disabled>
+          <span class="btn-icon stop-icon" aria-hidden="true"></span>
+          <span>停止</span>
+        </button>
+        <button id="runBtn" class="btn btn-primary" type="button">
+          <span class="btn-icon play-icon" aria-hidden="true"></span>
+          <span>开始执行</span>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <footer class="footer">
+    <span>Local-first Agent Runtime</span>
+    <span class="footer-dot" aria-hidden="true"></span>
+    <span>FastAPI · SSE · Hand-written Loop</span>
+  </footer>
 
 </div>
 <script src="app.js"></script>
