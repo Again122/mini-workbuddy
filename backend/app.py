@@ -96,6 +96,7 @@ class SessionState:
     session_id: str
     task: str
     trace: SessionTrace
+    agent_loop: AgentLoop
     events: list[AgentEvent] = field(default_factory=list)
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     finished: bool = False
@@ -116,11 +117,22 @@ class SessionManager:
         self._agent_loop = agent_loop
         self._sessions: dict[str, SessionState] = {}
 
-    def create_session(self, task: str, session_id: str | None = None) -> str:
+    def create_session(
+        self,
+        task: str,
+        session_id: str | None = None,
+        agent_loop: AgentLoop | None = None,
+    ) -> str:
+        selected_loop = agent_loop or self._agent_loop
         if session_id is None:
             session_id = str(uuid.uuid4())
             trace = SessionTrace(session_id)
-            state = SessionState(session_id=session_id, task=task, trace=trace)
+            state = SessionState(
+                session_id=session_id,
+                task=task,
+                trace=trace,
+                agent_loop=selected_loop,
+            )
             self._sessions[session_id] = state
         else:
             trace = SessionTrace(session_id)
@@ -136,10 +148,12 @@ class SessionManager:
                     session_id=session_id,
                     task=task,
                     trace=trace,
+                    agent_loop=selected_loop,
                 )
                 self._sessions[session_id] = state
             else:
                 state.task = task
+                state.agent_loop = selected_loop
                 state.events.clear()
                 state.finished = False
                 state.pending_confirmations.clear()
@@ -200,7 +214,7 @@ class SessionManager:
             previous_context = state.trace.build_context()
             state.trace.append_state("turn_started", task=state.task)
 
-            async for event in self._agent_loop.run(
+            async for event in state.agent_loop.run(
                 state.session_id,
                 state.task,
                 confirmation_requester=lambda step: self._request_confirmation(
@@ -336,10 +350,33 @@ def create_app(
 
     @app.post("/api/tasks", response_model=TaskAccepted, status_code=202)
     async def create_task(payload: TaskRequest) -> TaskAccepted:
+        turn_loop: AgentLoop | None = None
+        byok_requested = any(
+            value not in (None, "")
+            for value in (
+                payload.provider,
+                payload.api_key,
+                payload.base_url,
+                payload.model_name,
+            )
+        )
+        if byok_requested:
+            try:
+                turn_client = LLMClient(
+                    provider=payload.provider,
+                    api_key=payload.api_key,
+                    base_url=payload.base_url,
+                    model_name=payload.model_name,
+                )
+                turn_loop = AgentLoop(turn_client, step_delay=step_delay)
+            except (ValueError, RuntimeError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         try:
             session_id = manager.create_session(
                 payload.task,
                 session_id=payload.session_id,
+                agent_loop=turn_loop,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Session not found") from exc
@@ -445,10 +482,3 @@ def create_app(
 
 
 app = create_app()
-from fastapi.staticfiles import StaticFiles
-import os
-
-# 注意：这一段代码必须放在文件的最末尾，所有 API 路由定义完之后
-frontend_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend")
-if os.path.exists(frontend_dir):
-    app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")

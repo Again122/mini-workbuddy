@@ -24,6 +24,65 @@ MAX_PLAN_STEPS = 12
 DEFAULT_MAX_CONTEXT_CHARS = 12000
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 120.0
 
+MODEL_PROVIDERS: dict[str, dict[str, Any]] = {
+    "deepseek": {
+        "label": "DeepSeek (深度求索)",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+        "requires_api_key": True,
+    },
+    "moonshot": {
+        "label": "Moonshot (月之暗面/Kimi)",
+        "base_url": "https://api.moonshot.cn/v1",
+        "model": "moonshot-v1-8k",
+        "requires_api_key": True,
+    },
+    "zhipu": {
+        "label": "Zhipu (智谱GLM)",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4/",
+        "model": "glm-4",
+        "requires_api_key": True,
+    },
+    "aliyun": {
+        "label": "Aliyun (阿里通义千问)",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen-max",
+        "requires_api_key": True,
+    },
+    "baichuan": {
+        "label": "Baichuan (百川智能)",
+        "base_url": "https://api.baichuan-ai.com/v1",
+        "model": "Baichuan4",
+        "requires_api_key": True,
+    },
+    "siliconflow": {
+        "label": "SiliconFlow (硅基流动)",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "model": "Qwen/Qwen2.5-7B-Instruct",
+        "requires_api_key": True,
+    },
+    "ollama": {
+        "label": "Ollama (本地开源模型)",
+        "base_url": "http://localhost:11434/v1",
+        "model": "qwen2.5",
+        "requires_api_key": False,
+    },
+    "openai": {
+        "label": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+        "requires_api_key": True,
+    },
+}
+
+
+def get_provider_config(provider: str | None) -> dict[str, Any] | None:
+    """Return provider defaults using a case-insensitive provider id."""
+
+    if not provider:
+        return None
+    return MODEL_PROVIDERS.get(provider.strip().lower())
+
 TOOL_CATALOG: dict[str, str] = {
     "list_files": "列出工作区文件。args 示例：{\"path\":\"data\",\"recursive\":false,\"pattern\":\"*.csv\"}",
     "read_csv": "读取 CSV 摘要。args 示例：{\"path\":\"data/sales.csv\"}",
@@ -229,6 +288,8 @@ class LLMClient:
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
+        model_name: str | None = None,
+        provider: str | None = None,
         timeout: float | None = None,
         total_timeout: float | None = None,
         max_attempts: int | None = None,
@@ -240,11 +301,33 @@ class LLMClient:
         if mock is None:
             mock = os.getenv("LLM_MOCK", "").strip() == "1"
         self.mock = mock
-        self.api_key = api_key or os.getenv("OPENAI_API_KEY", "").strip()
-        self.base_url = (
-            base_url if base_url is not None else os.getenv("OPENAI_BASE_URL", "").strip()
+
+        provider_id = (provider or os.getenv("LLM_PROVIDER", "")).strip().lower()
+        provider_config = get_provider_config(provider_id)
+        if provider_id and provider_config is None:
+            raise ValueError(f"不支持的模型提供商：{provider_id}")
+
+        self.provider = provider_id or None
+        explicit_model = (model_name or model or "").strip()
+        env_base_url = os.getenv("OPENAI_BASE_URL", "").strip()
+        env_model = os.getenv("OPENAI_MODEL", "").strip()
+        explicit_base_url = (base_url or "").strip()
+
+        if provider_config is not None:
+            self.base_url = explicit_base_url or provider_config["base_url"]
+            self.model = explicit_model or provider_config["model"]
+            self.requires_api_key = bool(provider_config["requires_api_key"])
+        else:
+            self.base_url = explicit_base_url or env_base_url
+            self.model = explicit_model or env_model or "deepseek-chat"
+            self.requires_api_key = True
+
+        is_local_endpoint = any(
+            host in self.base_url for host in ("localhost", "127.0.0.1", "0.0.0.0")
         )
-        self.model = model or os.getenv("OPENAI_MODEL", "").strip() or "deepseek-chat"
+        self.allow_empty_api_key = (not self.requires_api_key) or is_local_endpoint
+        raw_api_key = api_key if api_key is not None else os.getenv("OPENAI_API_KEY", "")
+        self.api_key = raw_api_key.strip()
 
         configured_timeout = (
             timeout
@@ -282,15 +365,20 @@ class LLMClient:
         self.max_context_chars = max(2000, configured_context)
 
         self._client = openai_client
+        self._client_error: RuntimeError | None = None
         if not self.mock and self._client is None:
-            self._client = self._create_openai_client()
+            try:
+                self._client = self._create_openai_client()
+            except RuntimeError as exc:
+                # BYOK can supply credentials per request; do not block app startup.
+                self._client_error = exc
 
     def _create_openai_client(self) -> AsyncOpenAI:
-        if not self.api_key:
-            raise RuntimeError("缺少 OPENAI_API_KEY，无法调用真实 LLM")
+        if not self.api_key and not self.allow_empty_api_key:
+            raise RuntimeError("缺少 API Key，无法调用该模型提供商")
 
         client_options: dict[str, Any] = {
-            "api_key": self.api_key,
+            "api_key": self.api_key or "ollama-local",
             "timeout": self.timeout,
             "max_retries": 0,
         }
@@ -339,6 +427,8 @@ class LLMClient:
 
     async def _request_completion(self, messages: list[dict[str, Any]]) -> str:
         if self._client is None:
+            if self._client_error is not None:
+                raise self._client_error
             raise RuntimeError("LLM 客户端尚未初始化")
 
         try:

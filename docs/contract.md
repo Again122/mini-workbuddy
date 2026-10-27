@@ -27,7 +27,11 @@ Content-Type: application/json
 ```json
 {
   "task": "分析销售数据，统计各区域销售额并生成图表和报告",
-  "session_id": null
+  "session_id": null,
+  "provider": "deepseek",
+  "api_key": "sk-...",
+  "base_url": null,
+  "model_name": null
 }
 ```
 
@@ -37,6 +41,10 @@ Content-Type: application/json
 | --- | --- | --- | --- |
 | `task` | string | 是 | 用户原始任务，不能是空字符串 |
 | `session_id` | string \| null | 否 | 已有会话 ID；传入后作为多轮任务继续执行 |
+| `provider` | string \| null | 否 | BYOK 提供商 ID，默认使用服务端环境配置 |
+| `api_key` | string \| null | 否 | 本次任务使用的 API Key；不会写入 Trace |
+| `base_url` | string \| null | 否 | 自定义 Base URL；为空时使用提供商默认值 |
+| `model_name` | string \| null | 否 | 自定义模型名，优先级高于提供商默认模型 |
 
 成功响应：`202 Accepted`
 
@@ -53,6 +61,21 @@ Content-Type: application/json
 - `409 Conflict`：该会话上一轮任务仍在执行。
 - `422 Unprocessable Entity`：请求体校验失败，使用 FastAPI 标准校验错误结构。
 - `500 Internal Server Error`：服务内部错误。
+
+### BYOK 模型提供商
+
+| provider | 默认 base_url | 默认 model_name |
+| --- | --- | --- |
+| `deepseek` | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| `moonshot` | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
+| `zhipu` | `https://open.bigmodel.cn/api/paas/v4/` | `glm-4` |
+| `aliyun` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-max` |
+| `baichuan` | `https://api.baichuan-ai.com/v1` | `Baichuan4` |
+| `siliconflow` | `https://api.siliconflow.cn/v1` | `Qwen/Qwen2.5-7B-Instruct` |
+| `ollama` | `http://localhost:11434/v1` | `qwen2.5` |
+| `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` |
+
+客户端传入的 `base_url` 和 `model_name` 会覆盖提供商默认值。Ollama 通常不需要 API Key；其他提供商缺少 Key 时返回结构化错误。
 
 ## 3. 订阅任务事件
 

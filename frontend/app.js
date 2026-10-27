@@ -29,6 +29,16 @@
     executionProgress: document.getElementById('executionProgress'),
     executionToggleBtn: document.getElementById('executionToggleBtn'),
     executionProcess: document.getElementById('execution-process-container'),
+    settingsBtn: document.getElementById('settingsBtn'),
+    settingsModal: document.getElementById('settingsModal'),
+    closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+    cancelSettingsBtn: document.getElementById('cancelSettingsBtn'),
+    saveSettingsBtn: document.getElementById('saveSettingsBtn'),
+    providerSelect: document.getElementById('providerSelect'),
+    apiKeyInput: document.getElementById('apiKeyInput'),
+    providerBaseUrl: document.getElementById('providerBaseUrl'),
+    modelNameInput: document.getElementById('modelNameInput'),
+    modelPill: document.getElementById('modelPill'),
     confirm: document.getElementById('confirm'),
     confirmTitle: document.getElementById('confirmTitle'),
     confirmBody: document.getElementById('confirmBody'),
@@ -40,12 +50,98 @@
   var count = 0;
   var seen = Object.create(null);
   var TERMINAL = { final: true, error: true, done: true };
+  var MODEL_SETTINGS_KEY = 'mwb.modelSettings.v1';
+  var MODEL_API_KEY_KEY = 'mwb.modelApiKey';
+  var MODEL_PROVIDERS = {
+    deepseek: { shortLabel: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', modelName: 'deepseek-chat' },
+    moonshot: { shortLabel: 'Moonshot', baseUrl: 'https://api.moonshot.cn/v1', modelName: 'moonshot-v1-8k' },
+    zhipu: { shortLabel: 'Zhipu', baseUrl: 'https://open.bigmodel.cn/api/paas/v4/', modelName: 'glm-4' },
+    aliyun: { shortLabel: 'Aliyun', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', modelName: 'qwen-max' },
+    baichuan: { shortLabel: 'Baichuan', baseUrl: 'https://api.baichuan-ai.com/v1', modelName: 'Baichuan4' },
+    siliconflow: { shortLabel: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', modelName: 'Qwen/Qwen2.5-7B-Instruct' },
+    ollama: { shortLabel: 'Ollama', baseUrl: 'http://localhost:11434/v1', modelName: 'qwen2.5' },
+    openai: { shortLabel: 'OpenAI', baseUrl: 'https://api.openai.com/v1', modelName: 'gpt-4o-mini' }
+  };
+  var modelSettings = { provider: 'deepseek', baseUrl: '', modelName: '' };
   var executionStepCount = 0;
   var completedStepCount = 0;
   var plannedStepCount = 0;
   var executionProcessExpanded = false;
 
   /* ---------- 工具函数 ---------- */
+
+  function loadModelSettings() {
+    var fallback = { provider: 'deepseek', baseUrl: '', modelName: '' };
+    try {
+      var saved = JSON.parse(window.localStorage.getItem(MODEL_SETTINGS_KEY) || 'null');
+      if (saved && MODEL_PROVIDERS[saved.provider]) {
+        return {
+          provider: saved.provider,
+          baseUrl: typeof saved.baseUrl === 'string' ? saved.baseUrl : '',
+          modelName: typeof saved.modelName === 'string' ? saved.modelName : ''
+        };
+      }
+    } catch (e) {
+      /* ignore malformed settings */
+    }
+    return fallback;
+  }
+
+  function saveModelSettings(settings) {
+    modelSettings = settings;
+    try {
+      window.localStorage.setItem(MODEL_SETTINGS_KEY, JSON.stringify(settings));
+    } catch (e) {
+      /* ignored */
+    }
+  }
+
+  function loadApiKey() {
+    try { return window.sessionStorage.getItem(MODEL_API_KEY_KEY) || ''; }
+    catch (e) { return ''; }
+  }
+
+  function saveApiKey(value) {
+    try {
+      if (value) window.sessionStorage.setItem(MODEL_API_KEY_KEY, value);
+      else window.sessionStorage.removeItem(MODEL_API_KEY_KEY);
+    } catch (e) {
+      /* ignored */
+    }
+  }
+
+  function providerConfig(provider) {
+    return MODEL_PROVIDERS[provider] || MODEL_PROVIDERS.deepseek;
+  }
+
+  function refreshProviderPlaceholders() {
+    var config = providerConfig(els.providerSelect.value);
+    els.providerBaseUrl.placeholder = config.baseUrl;
+    els.modelNameInput.placeholder = config.modelName;
+    els.apiKeyInput.placeholder = els.providerSelect.value === 'ollama'
+      ? 'Ollama 通常无需填写 API Key'
+      : '输入该提供商的 API Key';
+  }
+
+  function updateModelPill() {
+    var config = providerConfig(modelSettings.provider);
+    var selectedModel = modelSettings.modelName || config.modelName;
+    els.modelPill.textContent = config.shortLabel + ' · ' + selectedModel;
+  }
+
+  function openSettingsModal() {
+    els.providerSelect.value = modelSettings.provider;
+    els.providerBaseUrl.value = modelSettings.baseUrl;
+    els.modelNameInput.value = modelSettings.modelName;
+    els.apiKeyInput.value = loadApiKey();
+    refreshProviderPlaceholders();
+    els.settingsModal.hidden = false;
+    els.providerSelect.focus();
+  }
+
+  function closeSettingsModal() {
+    els.settingsModal.hidden = true;
+  }
 
   function normalizeBase(raw) {
     var s = (raw || '').trim().replace(/\/+$/, '');
@@ -697,11 +793,20 @@
 
   function createSession(task) {
     var base = normalizeBase(els.baseUrl.value);
-    // A 的契约：POST /api/tasks {task, session_id} -> 202 {session_id, status}
+    var currentSessionId = (els.sessionId.value || '').trim();
+    var apiKey = loadApiKey().trim();
+    // BYOK configuration is applied per task; blank values let the backend use provider defaults.
     return fetch(base + '/api/tasks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ task: task, session_id: null })
+      body: JSON.stringify({
+        task: task,
+        session_id: currentSessionId || null,
+        provider: modelSettings.provider || null,
+        api_key: apiKey || null,
+        base_url: modelSettings.baseUrl || null,
+        model_name: modelSettings.modelName || null
+      })
     })
       .then(function (resp) {
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -761,6 +866,33 @@
     }
   });
 
+  if (els.settingsBtn) {
+    els.settingsBtn.addEventListener('click', openSettingsModal);
+  }
+  if (els.closeSettingsBtn) els.closeSettingsBtn.addEventListener('click', closeSettingsModal);
+  if (els.cancelSettingsBtn) els.cancelSettingsBtn.addEventListener('click', closeSettingsModal);
+  if (els.providerSelect) {
+    els.providerSelect.addEventListener('change', refreshProviderPlaceholders);
+  }
+  if (els.saveSettingsBtn) {
+    els.saveSettingsBtn.addEventListener('click', function () {
+      saveModelSettings({
+        provider: els.providerSelect.value,
+        baseUrl: (els.providerBaseUrl.value || '').trim(),
+        modelName: (els.modelNameInput.value || '').trim()
+      });
+      saveApiKey((els.apiKeyInput.value || '').trim());
+      updateModelPill();
+      closeSettingsModal();
+      renderNotice('模型设置已保存');
+    });
+  }
+  if (els.settingsModal) {
+    els.settingsModal.addEventListener('click', function (e) {
+      if (e.target === els.settingsModal) closeSettingsModal();
+    });
+  }
+
   els.baseUrl.addEventListener('change', function () {
     saveBase(normalizeBase(els.baseUrl.value));
   });
@@ -768,5 +900,15 @@
   /* ---------- 初始化 ---------- */
 
   els.baseUrl.value = loadBase();
+  modelSettings = loadModelSettings();
+  els.providerSelect.value = modelSettings.provider;
+  refreshProviderPlaceholders();
+  updateModelPill();
   els.sessionHint.textContent = '待创建会话';
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && els.settingsModal && !els.settingsModal.hidden) {
+      closeSettingsModal();
+    }
+  });
 })();

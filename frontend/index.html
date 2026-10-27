@@ -39,8 +39,57 @@
       <div id="conn" class="conn conn-idle">
         <span class="conn-dot"></span><span id="connText">系统就绪</span>
       </div>
+      <button id="settingsBtn" class="settings-trigger" type="button" aria-label="打开模型设置">
+        <span class="settings-icon" aria-hidden="true">⚙</span>
+        <span>模型设置</span>
+      </button>
     </div>
   </header>
+
+  <section id="settingsModal" class="settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="settings-card">
+      <div class="settings-head">
+        <div>
+          <span class="eyebrow">BYOK</span>
+          <h2 id="settingsTitle">模型设置</h2>
+          <p>选择服务商并使用自己的 API Key。留空字段将使用该服务商默认值。</p>
+        </div>
+        <button id="closeSettingsBtn" class="settings-close" type="button" aria-label="关闭设置">×</button>
+      </div>
+      <div class="settings-form">
+        <label class="settings-field">
+          <span>模型提供商</span>
+          <select id="providerSelect">
+            <option value="deepseek">DeepSeek (深度求索)</option>
+            <option value="moonshot">Moonshot (月之暗面/Kimi)</option>
+            <option value="zhipu">Zhipu (智谱GLM)</option>
+            <option value="aliyun">Aliyun (阿里通义千问)</option>
+            <option value="baichuan">Baichuan (百川智能)</option>
+            <option value="siliconflow">SiliconFlow (硅基流动)</option>
+            <option value="ollama">Ollama (本地开源模型)</option>
+            <option value="openai">OpenAI</option>
+          </select>
+        </label>
+        <label class="settings-field">
+          <span>API Key</span>
+          <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
+        </label>
+        <p class="settings-note">* 本地模型(Ollama)通常无需填写 API Key。</p>
+        <label class="settings-field">
+          <span>Base URL</span>
+          <input id="providerBaseUrl" type="text" spellcheck="false" placeholder="https://api.deepseek.com/v1">
+        </label>
+        <label class="settings-field">
+          <span>模型名称</span>
+          <input id="modelNameInput" type="text" spellcheck="false" placeholder="deepseek-chat">
+        </label>
+      </div>
+      <div class="settings-actions">
+        <button id="cancelSettingsBtn" class="btn btn-ghost" type="button">取消</button>
+        <button id="saveSettingsBtn" class="btn btn-primary" type="button">保存设置</button>
+      </div>
+    </div>
+  </section>
 
   <main class="main-shell">
     <section id="confirm" class="confirm" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
@@ -113,7 +162,7 @@
         <textarea id="task" rows="4" placeholder="例如：读取 data/sales.csv，按区域统计销售额，生成图表并输出 HTML 报告"></textarea>
         <div class="textarea-footer">
           <span class="textarea-hint"><span class="spark" aria-hidden="true">✦</span> 支持数据分析、图表、报告和多轮任务</span>
-          <span class="model-pill">Agent Mode</span>
+          <span id="modelPill" class="model-pill">DeepSeek · deepseek-chat</span>
         </div>
       </div>
 

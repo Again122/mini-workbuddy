@@ -4,6 +4,7 @@ MiniWorkBuddy 是一个纯手写 Planner → Executor → Observer → Replanner
 
 ## 功能
 
+- BYOK 模型设置：DeepSeek、Moonshot、Zhipu、Aliyun、Baichuan、SiliconFlow、Ollama、OpenAI
 - 真实 OpenAI 兼容模型规划与 Mock 规划
 - 真实工具注册表优先、逐工具 Mock 兜底
 - SSE 实时事件流
@@ -32,7 +33,7 @@ $env:LLM_MOCK='0'
 .\.venv\Scripts\uvicorn.exe backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-真实模型参数从项目根目录 `.env` 读取：`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL`。
+服务端默认模型参数从项目根目录 `.env` 读取：`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL`。也可以在前端「模型设置」中选择提供商并填写自己的 API Key；Ollama 通常无需 Key。
 
 > `backend/server.py` 仅用于前端和工具的独立联调桩，不是最终 Agent 服务。最终服务必须使用 `backend.app:app`。
 

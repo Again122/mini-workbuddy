@@ -49,6 +49,10 @@ class TaskRequest(BaseModel):
         max_length=128,
         pattern=r"^[A-Za-z0-9_-]+$",
     )
+    provider: str | None = Field(default=None, max_length=64)
+    api_key: str | None = Field(default=None, max_length=4096, repr=False)
+    base_url: str | None = Field(default=None, max_length=2048)
+    model_name: str | None = Field(default=None, max_length=256)
 
     @field_validator("task")
     @classmethod
