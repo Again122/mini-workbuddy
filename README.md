@@ -47,3 +47,23 @@ $env:LLM_MOCK='0'
 - `GET /api/download/{session_id}/{filename}`
 
 详细契约见 `docs/contract.md`，工具说明见 `docs/tools.md`。
+
+## 安装后端依赖
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
+
+## Cloudflare Pages 静态前端
+
+Cloudflare Pages 只部署 `frontend/` 静态资源，不应安装 Python 后端依赖：
+
+```text
+Framework preset: None
+Root directory: frontend
+Build command: echo "No build required"
+Build output directory: .
+Deploy command: 留空
+```
+
+Pages 部署只提供前端页面，任务执行、SSE、模型调用和成品下载仍需要单独的 FastAPI 后端。
