@@ -67,3 +67,17 @@ Deploy command: 留空
 ```
 
 Pages 部署只提供前端页面，任务执行、SSE、模型调用和成品下载仍需要单独的 FastAPI 后端。
+
+### Cloudflare Worker 静态资源模式
+
+如果 Cloudflare 中创建的是 Worker 项目，而不是 Pages 项目，使用仓库根目录的 `wrangler.toml`：
+
+```text
+Root directory: /
+Build command: echo "No build required"
+Deploy command: npx wrangler deploy
+Build variables:
+  SKIP_DEPENDENCY_INSTALL=1
+```
+
+`wrangler.toml` 将 `frontend/` 作为静态资源目录，入口为 `cloudflare/worker.js`。该模式同样只托管前端页面，不运行 FastAPI 后端。
