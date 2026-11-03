@@ -29,6 +29,7 @@
     executionProgress: document.getElementById('executionProgress'),
     executionToggleBtn: document.getElementById('executionToggleBtn'),
     executionProcess: document.getElementById('execution-process-container'),
+    resultDashboard: document.getElementById('result-dashboard'),
     settingsBtn: document.getElementById('settingsBtn'),
     settingsModal: document.getElementById('settingsModal'),
     closeSettingsBtn: document.getElementById('closeSettingsBtn'),
@@ -67,6 +68,7 @@
   var completedStepCount = 0;
   var plannedStepCount = 0;
   var executionProcessExpanded = false;
+  var resultDashboardToken = 0;
 
   /* ---------- 工具函数 ---------- */
 
@@ -221,6 +223,108 @@
 
   /* ---------- 渲染 ---------- */
 
+  function toolData(artifact) {
+    return artifact && typeof artifact === 'object' ? (artifact.data || artifact) : {};
+  }
+
+  function extractDeliverable(data) {
+    if (!data || typeof data !== 'object') return null;
+    var item = data.artifact && typeof data.artifact === 'object' ? data.artifact : null;
+    var path = item ? (item.path || '') : '';
+    path = path || data.output_path || data.report_path || data.chart_path ||
+      data.file_path || data.zip_path || data.bundle_zip || data.bundle_path || data.download_path || '';
+    var name = item ? (item.name || '') : '';
+    if (!name && path) name = String(path).replace(/^output\//, '');
+    if (!name && !path) return null;
+    return {
+      name: name,
+      path: path,
+      mime: (item && item.mime) || data.mime || '',
+      title: (item && item.title) || data.title || ''
+    };
+  }
+
+  function collectFinalDeliverables(artifact) {
+    var entries = artifact && Array.isArray(artifact.artifacts) ? artifact.artifacts : [];
+    var items = [];
+    var seen = {};
+    entries.forEach(function (entry) {
+      if (!entry) return;
+      var data = entry.data || entry;
+      var item = extractDeliverable(data);
+      if (!item || seen[item.name]) return;
+      seen[item.name] = true;
+      items.push(item);
+    });
+
+    if (!items.length && artifact) {
+      var direct = extractDeliverable(artifact.data || artifact);
+      if (direct) items.push(direct);
+    }
+    return items;
+  }
+
+  function isHtmlFile(item) {
+    return /\.html?$/i.test(item.name || item.path || '') || /text\/html/i.test(item.mime || '');
+  }
+
+  function isImageFile(item) {
+    return /^image\//i.test(item.mime || '') || /\.(svg|png|jpe?g|gif|webp)$/i.test(item.name || item.path || '');
+  }
+
+  function isTextFile(item) {
+    return /\.(md|markdown|txt)$/i.test(item.name || item.path || '') ||
+      /text\/(markdown|plain)/i.test(item.mime || '');
+  }
+
+  function artifactUrl(ev, item, download) {
+    var action = download ? 'download' : 'artifacts';
+    return normalizeBase(els.baseUrl.value) + '/api/' + action + '/' +
+      encodeURIComponent(ev.session_id) + '/' + encodeArtifactPath(item.name);
+  }
+
+  function renderRawDetails(artifact, label) {
+    return '<details class="ev-raw"><summary>' + escapeHtml(label || '查看原始日志') +
+      '</summary><pre>' + escapeHtml(shortJson(artifact)) + '</pre></details>';
+  }
+
+  function summarizeToolResult(ev) {
+    var artifact = ev.artifact;
+    if (artifact && artifact.ok === false && artifact.error) {
+      return artifact.error.message || '工具执行失败';
+    }
+    var data = toolData(artifact);
+    var item = extractDeliverable(data);
+    var tool = ev.tool || '';
+
+    if (tool === 'read_csv') {
+      var rows = data.row_count != null ? data.row_count : data.rows;
+      return rows != null ? '成功读取 ' + rows + ' 行数据' : 'CSV 读取成功';
+    }
+    if (tool === 'list_files') return '成功发现 ' + (data.count != null ? data.count : 0) + ' 个文件';
+    if (tool === 'read_text') return '文本读取成功' + (data.chars != null ? ' · ' + data.chars + ' 字符' : '');
+    if (tool === 'clean_data') {
+      var cleanRows = data.rows_after != null ? data.rows_after : data.row_count;
+      return '数据清洗完成' + (cleanRows != null ? ' · ' + cleanRows + ' 行' : '');
+    }
+    if (tool === 'compute_stats') return '数据统计完成' + (item ? ' · ' + item.name : '');
+    if (tool === 'make_chart') return '成功生成图表' + (item ? ' · ' + item.name : '');
+    if (tool === 'render_report') return '成功生成报告' + (item ? ' · ' + item.name : '');
+    if (tool === 'export_zip') return '成功打包 ' + (data.file_count != null ? data.file_count : '') + ' 个文件';
+    if (tool === 'write_file') return '文件写入成功' + (item ? ' · ' + item.name : '');
+    return ev.message || (item ? '生成文件：' + item.name : '执行完成');
+  }
+
+  function toolInvocationLabel(ev) {
+    var args = ev.args || {};
+    var bits = [];
+    ['path', 'input_path', 'output_path', 'group_by', 'chart_type', 'format'].forEach(function (key) {
+      var value = args[key];
+      if (typeof value === 'string' && value) bits.push(value);
+    });
+    return (ev.tool || 'tool') + (bits.length ? ' · ' + bits.join(' · ') : '');
+  }
+
   function getFinalNarration(ev) {
     var artifact = ev.artifact;
     var candidates = [];
@@ -234,14 +338,26 @@
         candidates.push(artifact.data.conclusion, artifact.data.summary);
       }
     }
-    candidates.push(ev.message);
 
     for (var i = 0; i < candidates.length; i += 1) {
-      if (typeof candidates[i] === 'string' && candidates[i].trim()) {
-        return candidates[i];
-      }
+      if (typeof candidates[i] === 'string' && candidates[i].trim()) return candidates[i];
     }
-    return '任务已完成';
+
+    var goal = artifact && typeof artifact.goal === 'string' ? artifact.goal : '';
+    if (/攻略/.test(goal)) return '攻略已生成，请在上方查看您的专属方案。';
+    if (/文案/.test(goal)) return '文案已生成，请在上方查看您的专属方案。';
+
+    var items = collectFinalDeliverables(artifact);
+    var hasZip = items.some(function (item) { return /\.zip$/i.test(item.name); });
+    var hasHtml = items.some(isHtmlFile);
+    var hasText = items.some(isTextFile);
+    var hasImage = items.some(isImageFile);
+    if (hasZip) return '任务已完成，成品已生成，请在上方查看并下载。';
+    if (hasHtml || hasText) return '成品已生成，请在上方查看并下载。';
+    if (hasImage) return '图表已生成，请在上方查看并下载。';
+    if (items.length) return '任务已完成，交付物已生成，请在上方查看并下载。';
+
+    return ev.message || '任务已完成';
   }
 
   function tokenizeTypewriterHtml(text) {
@@ -294,7 +410,7 @@
     return tokens;
   }
 
-  function typewriterEffect(element, text, speed) {
+  function typewriterEffect(element, text, speed, onComplete) {
     if (!element) return null;
 
     if (element.__typewriterTimer) {
@@ -312,6 +428,7 @@
 
     if (!tokens.length) {
       element.classList.remove('is-typing');
+      if (typeof onComplete === 'function') onComplete();
       return null;
     }
 
@@ -333,6 +450,7 @@
         window.clearInterval(timer);
         element.__typewriterTimer = null;
         element.classList.remove('is-typing');
+        if (typeof onComplete === 'function') onComplete();
       }
     }, delay);
 
@@ -360,7 +478,7 @@
     return null;
   }
 
-  function renderChatReply(reply, ev) {
+  function renderChatReply(reply, ev, extraHtml, extraClass) {
     var main = document.querySelector('.main-shell');
     if (!main) return;
 
@@ -374,20 +492,29 @@
     }
 
     var row = document.createElement('div');
-    row.className = 'chat-message-row chat-agent-row';
+    row.className = 'chat-message-row chat-agent-row' + (extraClass ? ' ' + extraClass : '');
     row.innerHTML =
       '<div class="chat-avatar" aria-hidden="true">AI</div>' +
       '<div class="chat-bubble-wrap">' +
       '<div class="chat-author">MiniWorkBuddy' +
       (ev.timestamp ? ' <span>· ' + escapeHtml(fmtTime(ev.timestamp)) + '</span>' : '') +
       '</div>' +
-      '<div class="chat-bubble"><div class="chat-bubble-text" aria-live="polite"></div></div>' +
+      '<div class="chat-bubble"><div class="chat-bubble-text" aria-live="polite"></div>' +
+      (extraHtml ? '<div class="chat-bubble-extra" hidden></div>' : '') +
+      '</div>' +
       '</div>';
 
     layer.appendChild(row);
     var text = row.querySelector('.chat-bubble-text');
+    var extra = row.querySelector('.chat-bubble-extra');
     var safeReply = escapeHtml(String(reply)).replace(/\r?\n/g, '<br>');
-    typewriterEffect(text, safeReply, 30);
+    typewriterEffect(text, safeReply, 30, function () {
+      if (extra && extraHtml) {
+        extra.innerHTML = extraHtml;
+        extra.hidden = false;
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    });
     row.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
@@ -475,6 +602,172 @@
     }
   }
 
+  function renderHtmlPreview(ev, item) {
+    var previewUrl = artifactUrl(ev, item, false);
+    return '<div class="ev-frame-wrap report-window">' +
+      '<iframe class="ev-frame report-iframe" style="height:500px" src="' +
+      escapeHtml(previewUrl) + '" sandbox="allow-scripts allow-forms allow-popups allow-downloads" ' +
+      'loading="lazy" title="HTML 报告预览：' + escapeHtml(item.name) + '"></iframe>' +
+      '</div>';
+  }
+
+  function renderImagePreview(ev, item) {
+    var previewUrl = artifactUrl(ev, item, false);
+    return '<div class="ev-preview"><img src="' + escapeHtml(previewUrl) + '" alt="' +
+      escapeHtml(item.name) + '" loading="lazy"/></div>';
+  }
+
+  function renderToolResultDetails(ev, artifact) {
+    if (!artifact) return '';
+    var data = toolData(artifact);
+    var item = extractDeliverable(data);
+    var preview = '';
+
+    if (item && artifact.ok !== false) {
+      if (isImageFile(item)) preview = renderImagePreview(ev, item);
+      else if (isHtmlFile(item)) preview = renderHtmlPreview(ev, item);
+    }
+
+    return preview + renderRawDetails(artifact, '查看原始日志');
+  }
+
+  function renderFinalDeliverables(ev, artifact) {
+    var items = collectFinalDeliverables(artifact);
+    if (!items.length) return '';
+
+    var previews = '';
+    var rows = [];
+    var primary = null;
+
+    items.forEach(function (item) {
+      var previewUrl = artifactUrl(ev, item, false);
+      var downloadUrl = artifactUrl(ev, item, true);
+
+      rows.push(
+        '<li>' +
+        '<a class="ev-link" href="' + escapeHtml(previewUrl) + '" target="_blank" rel="noopener">预览</a>' +
+        '<a class="ev-link" href="' + escapeHtml(downloadUrl) + '" download>下载</a>' +
+        '<code>' + escapeHtml(item.name) + '</code>' +
+        '</li>'
+      );
+
+      if (isImageFile(item)) previews += renderImagePreview(ev, item);
+      if (isHtmlFile(item)) previews += renderHtmlPreview(ev, item);
+
+    });
+
+    items.some(function (item) {
+      if (/\.zip$/i.test(item.name)) { primary = item; return true; }
+      return false;
+    });
+    if (!primary) {
+      items.some(function (item) {
+        if (isHtmlFile(item)) { primary = item; return true; }
+        return false;
+      });
+    }
+    if (!primary) primary = items[0];
+    var primaryUrl = artifactUrl(ev, primary, true);
+    var primaryButton =
+      '<a class="download-primary" href="' + escapeHtml(primaryUrl) + '" download>' +
+      '📥 下载完整数据/报告</a>';
+
+    return '<div class="final-deliverables">' + previews +
+      '<div class="ev-files"><div class="ev-files-title">交付文件</div><ul>' +
+      rows.join('') + '</ul></div>' + primaryButton + '</div>';
+  }
+
+  function clearResultDashboard() {
+    resultDashboardToken += 1;
+    if (!els.resultDashboard) return;
+    els.resultDashboard.innerHTML = '';
+    els.resultDashboard.style.display = 'none';
+  }
+
+  function getDashboardTitle(ev, item) {
+    var goal = ev.artifact && typeof ev.artifact.goal === 'string' ? ev.artifact.goal : '';
+    var cityGuide = goal.match(/(北京|上海|广州|深圳|成都|杭州|西安|重庆|南京|武汉|苏州|天津|长沙|青岛|厦门|昆明|三亚|拉萨|香港|澳门|台北)(旅游攻略|旅行攻略|攻略)/);
+    if (cityGuide) return '✅ 您的' + cityGuide[0] + '已生成';
+    if (/攻略/.test(goal)) return '✅ 您的旅游攻略已生成';
+    if (/文案/.test(goal)) return '✅ 您的文案已生成';
+    if (item && item.title) return '✅ ' + item.title + ' 已生成';
+    return '✅ 您的成品已生成';
+  }
+
+  function renderResultDashboard(ev, artifact) {
+    if (!els.resultDashboard) return;
+    var items = collectFinalDeliverables(artifact);
+    if (!items.length) {
+      clearResultDashboard();
+      return;
+    }
+
+    var htmlItem = null;
+    var textItem = null;
+    var imageItem = null;
+    var zipItem = null;
+    items.forEach(function (item) {
+      if (!htmlItem && isHtmlFile(item)) htmlItem = item;
+      if (!textItem && isTextFile(item)) textItem = item;
+      if (!imageItem && isImageFile(item)) imageItem = item;
+      if (!zipItem && /\.zip$/i.test(item.name)) zipItem = item;
+    });
+
+    var previewItem = htmlItem || textItem || imageItem;
+    var downloadItem = zipItem || htmlItem || textItem || imageItem || items[0];
+    var title = getDashboardTitle(ev, previewItem || items[0]);
+    var subtitle = artifact && typeof artifact.goal === 'string' ? artifact.goal : '生成结果已准备就绪';
+    var downloadUrl = artifactUrl(ev, downloadItem, true);
+    var previewUrl = previewItem ? artifactUrl(ev, previewItem, false) : '';
+    var body = '';
+
+    if (htmlItem) {
+      body = '<div class="dashboard-preview-window">' +
+        '<div class="dashboard-window-bar"><span></span><span></span><span></span><em>LIVE RESULT</em></div>' +
+        '<iframe class="result-dashboard-iframe" src="' + escapeHtml(artifactUrl(ev, htmlItem, false)) + '" ' +
+        'sandbox="allow-scripts allow-forms allow-popups allow-downloads" loading="eager" ' +
+        'title="成品预览"></iframe></div>';
+    } else if (textItem) {
+      body = '<div class="dashboard-text-card"><div class="dashboard-text-head">' +
+        '<span>文本成品</span><code>' + escapeHtml(textItem.name) + '</code></div>' +
+        '<pre class="dashboard-text-content">正在加载成品内容...</pre></div>';
+    } else if (imageItem) {
+      body = '<div class="dashboard-image-card"><img src="' + escapeHtml(previewUrl) + '" alt="' +
+        escapeHtml(imageItem.name) + '"/></div>';
+    } else {
+      body = '<div class="dashboard-file-card"><span>成品文件</span><code>' +
+        escapeHtml(downloadItem.name) + '</code></div>';
+    }
+
+    var token = ++resultDashboardToken;
+    els.resultDashboard.innerHTML =
+      '<div class="result-dashboard-card">' +
+      '<div class="result-dashboard-head"><div><span class="dashboard-eyebrow">FINAL DELIVERABLE</span>' +
+      '<h2>' + escapeHtml(title) + '</h2><p>' + escapeHtml(subtitle) + '</p></div>' +
+      '<a class="dashboard-download" href="' + escapeHtml(downloadUrl) + '" download>📥 下载成品</a></div>' +
+      body + '</div>';
+    els.resultDashboard.style.display = 'block';
+    els.resultDashboard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    if (textItem) {
+      fetch(artifactUrl(ev, textItem, false), { cache: 'no-store' })
+        .then(function (response) {
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.text();
+        })
+        .then(function (text) {
+          if (token !== resultDashboardToken) return;
+          var target = els.resultDashboard.querySelector('.dashboard-text-content');
+          if (target) target.textContent = text;
+        })
+        .catch(function (error) {
+          if (token !== resultDashboardToken) return;
+          var target = els.resultDashboard.querySelector('.dashboard-text-content');
+          if (target) target.textContent = '无法加载文本成品：' + error.message;
+        });
+    }
+  }
+
   function renderEvent(ev) {
     clearPlaceholder();
     count += 1;
@@ -505,10 +798,9 @@
     li.className = cls;
 
     var title = ev.title || ev.tool || type;
-    var msg = ev.message || '';
+    var msg = type === 'tool_result' ? summarizeToolResult(ev) : (ev.message || '');
     var tool = ev.tool || '';
     var artifact = ev.artifact;
-    var finalNarration = type === 'final' ? getFinalNarration(ev) : '';
 
     var html = '';
     html += '<div class="ev-top">';
@@ -525,32 +817,19 @@
     }
     html += '</div>';
 
-    if (type === 'final') {
-      html += '<div class="ev-msg ev-final-message" aria-live="polite"></div>';
-    } else if (msg) {
+    if (msg) {
       html += '<div class="ev-msg">' + escapeHtml(msg) + '</div>';
     }
 
     if (tool) {
-      var argsText = ev.args ? ' ' + JSON.stringify(ev.args) : '';
-      html += '<div class="ev-tool">' + escapeHtml(tool) + escapeHtml(argsText) + '</div>';
+      html += '<div class="ev-tool">' + escapeHtml(toolInvocationLabel(ev)) + '</div>';
     }
 
     if (artifact !== null && artifact !== undefined) {
-      if (typeof artifact === 'string') {
-        // 兼容契约摘要里的 string 形态（artifact 路径）
-        html += '<div class="ev-art">' + escapeHtml(artifact) + '</div>';
-      } else if (artifact.ok === false && artifact.error) {
-        html += '<div class="ev-art">[error] ' +
-          escapeHtml(artifact.error.code || 'UNKNOWN') + '\n' +
-          escapeHtml(artifact.error.message || '') + '</div>';
-      } else {
-        if (type === 'final') {
-          html += renderDeliverables(ev, artifact);
-        } else {
-          html += artifactPreview(ev, artifact);
-        }
-        html += '<div class="ev-art">' + escapeHtml(shortJson(artifact)) + '</div>';
+      if (type === 'tool_result') {
+        html += renderToolResultDetails(ev, artifact);
+      } else if (type !== 'final') {
+        html += renderRawDetails(artifact, '查看事件详情');
       }
     }
 
@@ -558,97 +837,17 @@
     els.stream.appendChild(li);
 
     if (type === 'final') {
-      var finalMessage = li.querySelector('.ev-final-message');
-      var safeNarration = escapeHtml(finalNarration).replace(/\r?\n/g, '<br>');
-      typewriterEffect(finalMessage, safeNarration, 30);
+      renderResultDashboard(ev, artifact);
+      var finalAttachments = renderFinalDeliverables(ev, artifact);
+      renderChatReply(
+        getFinalNarration(ev),
+        ev,
+        finalAttachments,
+        'chat-task-result'
+      );
     }
 
     li.scrollIntoView({ block: 'nearest' });
-  }
-
-  // 任务结束时，把各步骤产出的文件列成可预览 / 可下载的清单
-  function renderDeliverables(ev, artifact) {
-    var list = artifact && Array.isArray(artifact.artifacts) ? artifact.artifacts : null;
-    if (!list || !list.length) return '';
-
-    var base = normalizeBase(els.baseUrl.value);
-    var sid = ev.session_id;
-    var seen = {};
-    var rows = [];
-
-    list.forEach(function (entry) {
-      if (!entry) return;
-      var data = entry.data || entry;
-      var item = data.artifact || null;
-      var outPath = item ? item.path : (data.output_path || '');
-      if (!outPath) return;
-
-      var name = item ? item.name : String(outPath).replace(/^output\//, '');
-      if (!name || seen[name]) return;
-      seen[name] = true;
-
-      var encodedName = encodeArtifactPath(name);
-      var previewUrl = base + '/api/artifacts/' + encodeURIComponent(sid) + '/' + encodedName;
-      var downloadUrl = base + '/api/download/' + encodeURIComponent(sid) + '/' + encodedName;
-
-      rows.push(
-        '<li>' +
-        '<a class="ev-link" href="' + escapeHtml(previewUrl) + '" target="_blank" rel="noopener">预览</a>' +
-        '<a class="ev-link" href="' + escapeHtml(downloadUrl) + '">下载</a>' +
-        '<code>' + escapeHtml(name) + '</code>' +
-        '</li>'
-      );
-
-      if (/\.html?$/i.test(name)) {
-        rows.push(
-          '<li class="ev-frame-wrap">' +
-          '<iframe class="ev-frame" src="' + escapeHtml(previewUrl) + '" ' +
-          'sandbox="allow-scripts allow-forms allow-popups allow-downloads" ' +
-          'loading="lazy" title="HTML 报告预览：' + escapeHtml(name) + '"></iframe>' +
-          '</li>'
-        );
-      }
-    });
-
-    if (!rows.length) return '';
-    return '<div class="ev-files"><div class="ev-files-title">交付物</div><ul>' +
-      rows.join('') + '</ul></div>';
-  }
-
-  // 从工具返回值里找出可直接预览的产物（图片 / CSV 表格）
-  function artifactPreview(ev, artifact) {
-    var data = artifact && artifact.data ? artifact.data : artifact;
-    if (!data || typeof data !== 'object') return '';
-
-    var base = normalizeBase(els.baseUrl.value);
-    var sid = ev.session_id;
-    var candidates = [];
-
-    if (data.artifact && data.artifact.name) candidates.push(data.artifact);
-    if (typeof data.output_path === 'string' && data.output_path) {
-      candidates.push({
-        name: data.output_path.replace(/^output\//, ''),
-        mime: data.mime || ''
-      });
-    }
-
-    var out = '';
-    var seen = {};
-    for (var i = 0; i < candidates.length; i++) {
-      var item = candidates[i];
-      var isImage = /^image\//.test(item.mime || '');
-      if (!isImage) continue;
-      if (seen[item.name]) continue;
-      seen[item.name] = true;
-
-      var previewUrl = base + '/api/artifacts/' + encodeURIComponent(sid) +
-        '/' + encodeArtifactPath(item.name);
-      out += '<div class="ev-preview">' +
-        '<img src="' + escapeHtml(previewUrl) + '" alt="' +
-        escapeHtml(item.name) + '" loading="lazy"/>' +
-        '</div>';
-    }
-    return out;
   }
 
   function renderNotice(text, kind) {
@@ -828,6 +1027,7 @@
       return;
     }
 
+    clearResultDashboard();
     els.runBtn.disabled = true;
     els.stopBtn.disabled = false;
     seen = Object.create(null);
@@ -857,6 +1057,12 @@
     hideConfirm();
     setConn('idle', '已手动停止');
     renderNotice('已手动断开 SSE 连接');
+  });
+
+  els.task.addEventListener('input', function () {
+    if (els.resultDashboard && els.resultDashboard.style.display !== 'none') {
+      clearResultDashboard();
+    }
   });
 
   els.task.addEventListener('keydown', function (e) {

@@ -90,7 +90,7 @@ TOOL_CATALOG: dict[str, str] = {
     "clean_data": "清洗 CSV。args 示例：{\"input_step\":\"step-1\",\"dropna\":true,\"deduplicate\":true}",
     "compute_stats": "数值统计与分组聚合。args 示例：{\"input_step\":\"step-2\",\"group_by\":\"region\",\"metric\":\"sales\"}",
     "make_chart": "生成 SVG 图表。args 示例：{\"input_step\":\"step-3\",\"chart_type\":\"bar\",\"x\":\"region\",\"y\":\"sales\"}",
-    "render_report": "生成 HTML/Markdown 报告。args 示例：{\"input_steps\":[\"step-3\",\"step-4\"],\"format\":\"html\",\"output\":\"output/report.html\"}",
+    "render_report": "生成 HTML/Markdown 成品。纯文本创作必须把完整正文放入 content。args 示例：{\"title\":\"北京旅游攻略\",\"content\":\"完整攻略正文\",\"format\":\"html\",\"output_path\":\"output/beijing_guide.html\"}",
     "export_zip": "打包产物为 ZIP。args 示例：{\"files\":[\"output/report.html\"],\"output_path\":\"output/bundle.zip\"}",
     "write_file": "写入文本文件，执行前会请求用户确认。args 示例：{\"path\":\"output/report.md\",\"content\":\"# 报告\"}",
 }
@@ -148,6 +148,9 @@ SYSTEM_PROMPT = f"""你是 MiniWorkBuddy 的意图识别器与规划器。请先
 6. 不要虚构不存在的文件，也不要输出契约以外的字段。
 7. 只规划任务，不要声称已经执行工具。
 8. write_file 属于危险操作，执行前必须由用户确认。
+9. 纯文本生成任务强限制：如果用户要求“写攻略”“写文章”“写一段代码”“写文案”“写方案”等不需要读取数据文件的任务，绝对不要调用 read_csv、compute_stats、make_chart。
+10. 对于纯文本生成任务，你必须亲自生成完整正文，并把正文直接写入工具参数。优先使用 render_report，参数必须包含 title、content、format、output_path；其中 content 是最终成品正文，不得为空、不得写占位内容、不得依赖工具自动补全；content 使用纯文本或 Markdown 文本，不要包含 <html>、<body> 等文档骨架。也可以使用 write_file，将正文放入 content，并指定 .html 或 .md 的 path。
+11. 纯文本生成任务只规划 1 个交付步骤；render_report 的 content 应包含完整的攻略、文章、代码或文案正文。
 """
 
 MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (

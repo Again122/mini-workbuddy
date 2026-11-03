@@ -368,6 +368,7 @@
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
 | `title` | string | 否 | `"执行报告"` | 报告标题 |
+| `content` | string | 纯文本任务必填 | — | 完整成品正文，使用纯文本或 Markdown；会作为首个章节注入 HTML/Markdown body |
 | `sections` | array[object] | 否 | 自动生成 | 见下 |
 | `input_steps` | array[string] | 否 | — | **上游步骤 id 列表**（A 的 Mock 计划使用）；未提供 `sections` 时据此从产物生成章节 |
 | `output_path` | string | 否 | `output/report_<时间戳>.html` | 输出路径（自动收敛到 `output/` 下） |
@@ -394,6 +395,7 @@
   "format": "html",
   "template": "default",
   "sections_count": 4,
+  "content_chars": 0,
   "auto_generated": false,
   "size": 18234,
   "mime": "text/html",
@@ -403,7 +405,7 @@
 
 ### 章节自动生成
 
-未提供 `sections` 时，按 `input_steps` 的长度从 journal 取最近若干条产物：
+`content` 非空时会作为首个正文章节注入。纯文本生成任务必须直接提供完整 `content`，不得依赖 journal 自动生成。未提供 `content` 和 `sections` 时，按 `input_steps` 从 journal 取最近若干条产物：
 
 | 产物类型 | 渲染方式 |
 |---|---|

@@ -301,6 +301,10 @@ def _render_html(title: str, sections: list[dict], template: str) -> str:
         "type": "object",
         "properties": {
             "title": {"type": "string", "description": "报告标题", "default": ""},
+            "content": {
+                "type": "string",
+                "description": "成品正文。纯文本生成任务必须在此写入完整内容；HTML 输出会安全渲染到 body",
+            },
             "sections": {
                 "type": "array",
                 "items": {"type": "object"},
@@ -323,6 +327,7 @@ def _render_html(title: str, sections: list[dict], template: str) -> str:
 @guard
 def render_report(
     title: str = "",
+    content: str = "",
     sections: list[dict] | None = None,
     input_steps: list[str] | str | None = None,
     output_path: str | None = None,
@@ -346,7 +351,13 @@ def render_report(
 
     # ---------- 章节构建 ----------
     normalized: list[dict] = []
-    for raw in sections or []:
+    content_text = str(content or "").strip()
+    section_inputs = list(sections or [])
+    if content_text:
+        # Preserve the model-generated deliverable as the first report section.
+        section_inputs.insert(0, {"heading": "", "body": content_text})
+
+    for raw in section_inputs:
         item = _normalize_section(raw)
         heading = item["heading"]
         body = item["body"]
@@ -428,6 +439,7 @@ def render_report(
             "format": fmt,
             "template": tpl,
             "sections_count": len(normalized),
+            "content_chars": len(content_text),
             "auto_generated": auto,
             "size": size,
             "mime": mime,
