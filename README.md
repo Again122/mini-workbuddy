@@ -1,6 +1,6 @@
 # MiniWorkBuddy
 
-MiniWorkBuddy 是一个纯手写 Planner → Executor → Observer → Replanner 闭环的智能工作助手。后端使用 FastAPI + uvicorn，前端为原生 HTML/CSS/JavaScript，不依赖 LangChain、AutoGen 等 Agent 框架。
+MiniWorkBuddy 是一个 Planner → Executor → Observer → Replanner 闭环的智能工作助手。后端使用 FastAPI + uvicorn，前端为原生 HTML/CSS/JavaScript，不依赖 LangChain、AutoGen 等 Agent 框架。
 
 ## 功能
 
