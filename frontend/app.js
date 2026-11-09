@@ -152,9 +152,53 @@
     return s;
   }
 
-  // 页面由后端同源托管时直接用 location.origin，省掉 CORS；
-  // 以 file:// 打开时回落到默认内核地址。
+  function isWebViewEnvironment() {
+    if (location.protocol === 'file:') return true;
+    if (window.pywebview) return true;
+    if (window.__MINIWORKBUDDY_DESKTOP__ === true) return true;
+    try {
+      if (new URLSearchParams(location.search).get('desktop') === '1') return true;
+    } catch (e) {
+      /* Ignore URLSearchParams failures in older runtimes. */
+    }
+    return false;
+  }
+
+  function applyRuntimeClass() {
+    try {
+      var desktop = isWebViewEnvironment();
+      document.documentElement.classList.toggle('desktop-app', desktop);
+      document.documentElement.classList.toggle('web-app', !desktop);
+      if (desktop) {
+        document.addEventListener('contextmenu', function (event) {
+          event.preventDefault();
+        }, true);
+      }
+    } catch (e) {
+      /* Runtime classification must never block the app. */
+    }
+  }
+
+  function resizeTaskInput() {
+    try {
+      if (!els.task) return;
+      var compact = window.matchMedia &&
+        window.matchMedia('(min-width: 900px) and (max-height: 900px)').matches;
+      var minHeight = compact ? 46 : 54;
+      var maxHeight = compact ? 104 : 140;
+      els.task.style.height = 'auto';
+      var nextHeight = Math.max(minHeight, Math.min(els.task.scrollHeight, maxHeight));
+      els.task.style.height = nextHeight + 'px';
+    } catch (e) {
+      /* Textarea auto-sizing is progressive enhancement only. */
+    }
+  }
+
+  // Web 版保持同源；桌面版始终连接随程序启动的本地 FastAPI。
   function defaultBase() {
+    if (isWebViewEnvironment()) {
+      return 'http://127.0.0.1:8000';
+    }
     if (location.protocol === 'http:' || location.protocol === 'https:') {
       return location.origin;
     }
@@ -166,6 +210,7 @@
   }
 
   function loadBase() {
+    if (isWebViewEnvironment()) return defaultBase();
     try {
       var saved = window.localStorage.getItem('mwb.baseUrl');
       if (saved) return saved;
@@ -283,6 +328,14 @@
       encodeURIComponent(ev.session_id) + '/' + encodeArtifactPath(item.name);
   }
 
+  function desktopDownloadHint() {
+    if (!isWebViewEnvironment()) return '';
+    return '<div class="desktop-download-hint">' +
+      '<strong>保存位置</strong>' +
+      '<span>点击下载后会弹出系统保存窗口，请选择保存目录；默认通常为 Windows「下载」文件夹。</span>' +
+      '</div>';
+  }
+
   function renderRawDetails(artifact, label) {
     return '<details class="ev-raw"><summary>' + escapeHtml(label || '查看原始日志') +
       '</summary><pre>' + escapeHtml(shortJson(artifact)) + '</pre></details>';
@@ -301,7 +354,13 @@
       var rows = data.row_count != null ? data.row_count : data.rows;
       return rows != null ? '成功读取 ' + rows + ' 行数据' : 'CSV 读取成功';
     }
-    if (tool === 'list_files') return '成功发现 ' + (data.count != null ? data.count : 0) + ' 个文件';
+    if (tool === 'list_files') {
+      var totalFiles = data.total_count != null ? data.total_count : (data.count != null ? data.count : 0);
+      var shownFiles = data.count != null ? data.count : totalFiles;
+      var omittedFiles = data.omitted_count != null ? data.omitted_count : 0;
+      return '成功发现 ' + totalFiles + ' 个文件' +
+        (omittedFiles ? ' · 展示最新/匹配的 ' + shownFiles + ' 个，其余 ' + omittedFiles + ' 个已省略' : '');
+    }
     if (tool === 'read_text') return '文本读取成功' + (data.chars != null ? ' · ' + data.chars + ' 字符' : '');
     if (tool === 'clean_data') {
       var cleanRows = data.rows_after != null ? data.rows_after : data.row_count;
@@ -570,7 +629,13 @@
     }
 
     if (type === 'replan') {
-      setExecutionProgress('重新规划中 · 已执行 ' + executionStepCount + ' 步...', 'is-active');
+      var repairAttempt = ev.artifact && ev.artifact.attempt;
+      var repairMax = ev.artifact && ev.artifact.max_attempts;
+      var repairText = '🔄 执行失败，正在自我修复中...';
+      if (repairAttempt && repairMax) {
+        repairText += '（第 ' + repairAttempt + '/' + repairMax + ' 次）';
+      }
+      setExecutionProgress(repairText, 'is-active');
       return;
     }
 
@@ -674,7 +739,7 @@
 
     return '<div class="final-deliverables">' + previews +
       '<div class="ev-files"><div class="ev-files-title">交付文件</div><ul>' +
-      rows.join('') + '</ul></div>' + primaryButton + '</div>';
+      rows.join('') + '</ul></div>' + primaryButton + desktopDownloadHint() + '</div>';
   }
 
   function clearResultDashboard() {
@@ -745,7 +810,7 @@
       '<div class="result-dashboard-head"><div><span class="dashboard-eyebrow">FINAL DELIVERABLE</span>' +
       '<h2>' + escapeHtml(title) + '</h2><p>' + escapeHtml(subtitle) + '</p></div>' +
       '<a class="dashboard-download" href="' + escapeHtml(downloadUrl) + '" download>📥 下载成品</a></div>' +
-      body + '</div>';
+      desktopDownloadHint() + body + '</div>';
     els.resultDashboard.style.display = 'block';
     els.resultDashboard.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
@@ -1059,11 +1124,25 @@
     renderNotice('已手动断开 SSE 连接');
   });
 
+  document.addEventListener('click', function (event) {
+    try {
+      var target = event.target;
+      var downloadLink = target && target.closest ? target.closest('a[download]') : null;
+      if (downloadLink && isWebViewEnvironment()) {
+        renderNotice('已打开系统保存窗口，请选择文件保存位置。');
+      }
+    } catch (e) {
+      /* Download guidance must not block the native download. */
+    }
+  }, true);
+
   els.task.addEventListener('input', function () {
+    resizeTaskInput();
     if (els.resultDashboard && els.resultDashboard.style.display !== 'none') {
       clearResultDashboard();
     }
   });
+  window.addEventListener('resize', resizeTaskInput);
 
   els.task.addEventListener('keydown', function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -1105,12 +1184,14 @@
 
   /* ---------- 初始化 ---------- */
 
+  applyRuntimeClass();
   els.baseUrl.value = loadBase();
   modelSettings = loadModelSettings();
   els.providerSelect.value = modelSettings.provider;
   refreshProviderPlaceholders();
   updateModelPill();
   els.sessionHint.textContent = '待创建会话';
+  resizeTaskInput();
 
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && els.settingsModal && !els.settingsModal.hidden) {

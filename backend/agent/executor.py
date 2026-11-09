@@ -13,14 +13,14 @@ from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
 
 from backend.agent.schemas import Step
+from backend.paths import workspace_root
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-WORKSPACE_ROOT = (PROJECT_ROOT / "backend" / "workspace").resolve()
+WORKSPACE_ROOT = workspace_root()
 
 DANGEROUS_TOOLS = frozenset(
     {
         "write_file",
+        "write_code_file",
         "delete_file",
         "move_file",
         "execute_shell",

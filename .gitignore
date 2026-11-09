@@ -225,3 +225,9 @@ __marimo__/
 backend/workspace/sessions/
 backend/workspace/output/
 *.zip
+
+# Local desktop runtime data
+.runtime/
+# Local tunnel helper and temporary downloads
+cloudflared.exe
+*.tmp

@@ -13,7 +13,7 @@
    它同时承担两件事：纯数值统计，以及带 `group_by` 的分组聚合摘要。
 2. **9 个工具已全部真实实现，注册表中不存在 Mock 回退**。
    你的 `MOCK_TOOLS` 兜底分支现在一条都不会命中（`read_csv` / `clean_data` /
-   `compute_stats` / `make_chart` / `render_report` / `write_file` 全部命中真实工具）。
+   `compute_stats` / `make_chart` / `render_report` / `write_code_file` / `write_file` 全部命中真实工具）。
 3. **我到 GitHub 的出站被网络策略拦死**（`CRYPT_E_NO_REVOCATION_CHECK`），拉不到分支。
    SSE 事件字段已按你发来的 `docs/contract.md` 对齐（`step_start` / `tool_result` /
    `need_confirm` / `replan` / `final` / `error` + `done`，状态用 `error` 而非 `failed`）。
@@ -102,7 +102,8 @@
 | 6 | `make_chart` | 生成图表 | 否 | **SVG** | ✅ 已实现 |
 | 7 | `render_report` | 渲染报告 | 否 | HTML / Markdown | ✅ 已实现 |
 | 8 | `export_zip` | 打包产物 | 否 | ZIP | ✅ 已实现 |
-| 9 | `write_file` | 写入文件 | **🔴 是** | 任意文本 | ✅ 已实现 |
+| 9 | `write_code_file` | 保存代码文件 | **🔴 是** | HTML/CSS/JS/Python 等代码 | ✅ 已实现 |
+| 10 | `write_file` | 写入文件 | **🔴 是** | 任意文本 | ✅ 已实现 |
 
 > **图表格式由 PNG 改为 SVG**：本项目依赖清单刻意保持精简（无 matplotlib /
 > pandas / Pillow），且当前网络受限无法可靠安装重量级依赖。因此 `make_chart`
@@ -136,7 +137,7 @@
 | `recursive` | boolean | 否 | `false` | 是否递归遍历子目录 |
 | `pattern` | string | 否 | `"*"` | glob 过滤，如 `"*.csv"` |
 | `include_dirs` | boolean | 否 | `false` | 结果是否包含目录条目 |
-| `limit` | integer | 否 | `500` | 最大返回条目数，1–5000 |
+| `limit` | integer | 否 | `500` | 最大请求条目数，1–5000；模型上下文中最多返回 10 个 |
 
 **返回 `data`**
 
@@ -147,7 +148,10 @@
     { "name": "sales.csv", "path": "data/sales.csv", "type": "file", "size": 1024, "mtime": "2026-10-26T10:00:00" }
   ],
   "count": 1,
-  "truncated": false
+  "total_count": 12,
+  "omitted_count": 11,
+  "truncated": true,
+  "message": "共发现 12 个匹配条目，仅返回最新的 1 个，其余 11 个已省略。"
 }
 ```
 
@@ -155,14 +159,14 @@
 
 ### 3.2 `read_csv`
 
-读取 CSV，返回列名、行数、前几行摘要。**不返回全量数据**，避免撑爆上下文。
+读取 CSV，返回所有列名、总行数、最多 5 行样本和本地路径。**不返回全量数据**；大模型后续需要细节时按路径重新调用 `read_csv`。
 
 **参数**
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
 | `path` | string | 是 | — | CSV 路径，相对 `workspace/` |
-| `preview_rows` | integer | 否 | `5` | 预览行数，1–50 |
+| `preview_rows` | integer | 否 | `5` | 期望预览行数，1–50；Prompt 中最多保留 5 行 |
 | `encoding` | string | 否 | `"utf-8"` | 文件编码 |
 | `delimiter` | string | 否 | `","` | 分隔符 |
 
@@ -175,12 +179,15 @@
   "delimiter": ",",
   "columns": ["date", "product", "quantity", "unit_price"],
   "row_count": 35,
+  "sample_rows": 2,
   "preview": [
     ["2026-10-20", "产品A", 12, 99.5],
     ["2026-10-20", "产品B", 8, 149.0]
   ],
   "file_size": 1024,
-  "ragged_rows": false
+  "ragged_rows": false,
+  "message": "数据已存入本地，路径为 data/sales.csv，共 35 行；为控制上下文只返回前 2 行样本。",
+  "reload_hint": "如需详细数据，请调用 read_csv(path=\"data/sales.csv\")。"
 }
 ```
 
@@ -361,7 +368,7 @@
 
 ### 3.7 `render_report`
 
-把若干段落与图表渲染成一份 HTML（或 Markdown）报告。
+把若干段落与图表渲染成一份 HTML（或 Markdown）报告。HTML 报告中的动态图表使用 Apache ECharts 渲染，支持柱状图和折线图动画；`format=markdown` 不渲染 ECharts。
 
 **参数**
 
@@ -374,17 +381,31 @@
 | `output_path` | string | 否 | `output/report_<时间戳>.html` | 输出路径（自动收敛到 `output/` 下） |
 | `output` | string | 否 | — | `output_path` 的**别名** |
 | `template` | enum | 否 | `"default"` | `default` `minimal` |
-| `include_charts` | boolean | 否 | `true` | 是否内联图表（base64） |
-| `format` | enum | 否 | `"html"` | `html` `markdown` |
+| `include_charts` | boolean | 否 | `true` | 是否渲染静态图片和 ECharts 图表 |
+| `chart_type` | enum | 否 | `"bar"` | 顶层图表类型：`bar` 柱状图、`line` 折线图 |
+| `chart_title` | string | 否 | `""` | 顶层图表标题 |
+| `chart_data` | object/array | 否 | — | 模型传入的图表数据 JSON，支持 `categories` + `series`、`rows`、values 数组或完整 ECharts option |
+| `format` | enum | 否 | `"html"` | `html` `markdown`；包含 ECharts 时必须为 `html` |
 
 `sections[]` 结构：
 
 ```jsonc
-{ "heading": "销量概览", "body": "本周总销量 420 件……", "chart_path": "chart_xxx.svg" }
+{
+  "heading": "区域销量",
+  "body": "本周各区域销售额对比如下。",
+  "chart_type": "bar",
+  "chart_title": "区域销售额",
+  "chart_data": {
+    "categories": ["华东", "华南", "华北"],
+    "series": [{ "name": "销售额", "data": [120, 95, 82] }],
+    "type": "bar"
+  }
+}
 ```
 
-> `chart_path` 用**相对 `output/` 的路径**（如 `artifacts/chart_x.svg`），
-> 前端据此拼 `/api/artifacts/{sid}/{chart_path}`。
+也可以继续传 `chart_path` 引用已有图片。未传 `sections` 且提供了 `input_steps` 时，工具会读取相关统计 CSV，并自动生成 ECharts 图表。
+
+> HTML 模板会从 jsDelivr 加载 ECharts 5.5.1，并在失败时回退到 unpkg。图表启用 1200ms 动画、响应式 resize、tooltip 和 legend，可被前端 iframe 直接预览。
 
 **返回 `data`**
 
@@ -395,6 +416,7 @@
   "format": "html",
   "template": "default",
   "sections_count": 4,
+  "charts_count": 1,
   "content_chars": 0,
   "auto_generated": false,
   "size": 18234,
@@ -476,7 +498,20 @@ journal 为空时返回单章节占位说明，**不伪造任何数据**。
 
 ---
 
-### 3.9 `write_file` 🔴 dangerous
+### 3.9 `write_code_file` 🔴 dangerous
+
+用于 HTML、CSS、JavaScript、Python 等代码生成任务。模型必须把完整代码放进 `content` JSON 字符串，不允许把代码直接输出到 JSON 之外。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `path` | string | 是 | 保存路径，例如 `output/snake.html` |
+| `content` | string | 是 | 完整代码内容 |
+| `language` | string | 是 | `html`、`css`、`javascript`、`python` 等 |
+| `create_dirs` | boolean | 否 | 自动创建父目录，默认 `true` |
+
+执行前必须通过 `need_confirm` / `/api/confirm/...` 获得用户批准。
+
+### 3.10 `write_file` 🔴 dangerous
 
 写入文件。**标记为 dangerous，供后续二次确认机制接入**：内核在调用前必须先向前端发起确认，用户同意后才真正执行。
 

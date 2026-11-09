@@ -49,7 +49,7 @@ MiniWorkBuddy 的执行内核采用手写的 **Planner → Executor → Observer
 
 ### 2.2 危险操作挂起与唤醒
 
-危险工具（如 `write_file`）不会直接执行：
+危险工具（如 `write_file`、`write_code_file`）不会直接执行：
 
 1. 主循环先在 `SessionManager` 注册一个 `asyncio.Future[bool]`。
 2. 发送 `need_confirm` 事件，然后 `await future` 挂起当前会话。

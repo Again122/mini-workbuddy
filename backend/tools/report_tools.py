@@ -1,9 +1,9 @@
 """交付工具：render_report / export_zip。
 
 render_report 把若干段落与图表渲染成 HTML（或 Markdown）报告。
-若调用方没有显式给出 `sections`，会**从 journal 读取本轮真实产物**
-自动生成章节 —— A 的 Mock 计划里 step-5 只传了 `input_steps`，
-没有 sections，这条自动链路就是为它准备的。
+HTML 格式使用 Apache ECharts 5 渲染带动画的柱状图/折线图；调用方可以直接
+传 `chart_data`，也可以传 `input_steps` 让工具从本轮统计 CSV 自动提取图表数据。
+若调用方没有显式给出 `sections`，会从 journal 读取本轮真实产物自动生成章节。
 
 export_zip 把产物打包成 zip，便于一次性下载。
 """
@@ -11,8 +11,11 @@ export_zip 把产物打包成 zip，便于一次性下载。
 from __future__ import annotations
 
 import base64
+import json
+import math
 import posixpath
 import zipfile
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,9 +30,17 @@ from .text_utils import escape_xml, format_number, timestamp_slug
 
 REPORT_FORMATS = ("html", "markdown")
 TEMPLATES = ("default", "minimal")
+CHART_TYPES = ("bar", "line")
 
 MAX_SECTIONS = 20
 MAX_TABLE_ROWS = 15
+ECHARTS_VERSION = "5.5.1"
+ECHARTS_CDN = (
+    f"https://cdn.jsdelivr.net/npm/echarts@{ECHARTS_VERSION}/dist/echarts.min.js"
+)
+ECHARTS_FALLBACK_CDN = (
+    f"https://unpkg.com/echarts@{ECHARTS_VERSION}/dist/echarts.min.js"
+)
 
 _DEFAULT_CSS = """
 * { box-sizing: border-box; }
@@ -56,6 +67,10 @@ th { background: #f7f9fc; font-weight: 600; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 figure { margin: 14px 0 2px; }
 figure img { width: 100%; border: 1px solid #e3e8ef; border-radius: 10px; }
+.echart {
+  width: 100%; height: 420px; min-height: 320px; margin: 18px 0 4px;
+  border: 1px solid #e3e8ef; border-radius: 12px; background: #fff;
+}
 footer { color: #98a4b3; font-size: 12px; text-align: center; margin-top: 30px; }
 """
 
@@ -65,6 +80,7 @@ h2 { margin-top: 26px; }
 table { border-collapse: collapse; }
 th, td { border: 1px solid #ddd; padding: 6px 9px; }
 img { max-width: 100%; }
+.echart { width: 100%; height: 420px; min-height: 320px; margin: 16px 0; }
 """
 
 
@@ -106,6 +122,9 @@ def _normalize_section(raw: Any) -> dict:
         "heading": str(raw.get("heading") or raw.get("title") or ""),
         "body": str(raw.get("body") or raw.get("text") or raw.get("content") or ""),
         "chart_path": str(chart) if chart else None,
+        "chart_data": raw.get("chart_data") or raw.get("chart_values"),
+        "chart_type": str(raw.get("chart_type") or "").strip().lower(),
+        "chart_title": str(raw.get("chart_title") or "").strip(),
     }
 
 
@@ -184,7 +203,323 @@ def _mime_of(rel_path: str) -> str:
     }.get(suffix, "application/octet-stream")
 
 
-def _auto_sections(input_steps: list[str], max_sections: int) -> list[dict]:
+def _chart_number(value: Any) -> float | int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return value if math.isfinite(float(value)) else None
+    text = str(value).strip()
+    if not text or not is_number(text):
+        return None
+    number = float(text)
+    if not math.isfinite(number):
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def _normalize_series(raw_series: Any, default_name: str = "数据") -> list[dict]:
+    if raw_series is None:
+        return []
+    if isinstance(raw_series, dict):
+        raw_series = [raw_series]
+    if isinstance(raw_series, list) and raw_series and all(
+        isinstance(item, dict) for item in raw_series
+    ):
+        normalized: list[dict] = []
+        for index, item in enumerate(raw_series):
+            values = item.get("data", item.get("values", []))
+            if not isinstance(values, list):
+                continue
+            normalized.append(
+                {
+                    "name": str(item.get("name") or f"系列 {index + 1}"),
+                    "data": [_chart_number(value) for value in values],
+                }
+            )
+        return normalized
+
+    values = raw_series if isinstance(raw_series, list) else [raw_series]
+    return [
+        {
+            "name": default_name,
+            "data": [_chart_number(value) for value in values],
+        }
+    ]
+
+
+def _build_echarts_option(
+    raw_data: Any,
+    *,
+    chart_type: str = "bar",
+    chart_title: str = "",
+) -> dict | None:
+    """Build a safe ECharts option from model-provided JSON data."""
+
+    if raw_data is None:
+        return None
+
+    if isinstance(raw_data, dict) and isinstance(raw_data.get("option"), dict):
+        option = deepcopy(raw_data["option"])
+        option["animation"] = True
+        option["animationDuration"] = 1200
+        option["animationEasing"] = "cubicOut"
+        if chart_title:
+            option.setdefault("title", {"text": str(chart_title)})
+        return option
+
+    if isinstance(raw_data, list):
+        if raw_data and all(isinstance(item, dict) for item in raw_data):
+            data: dict[str, Any] = {"rows": raw_data}
+        elif raw_data and all(
+            isinstance(item, (list, tuple)) and len(item) == 2 for item in raw_data
+        ):
+            data = {
+                "categories": [item[0] for item in raw_data],
+                "series": [item[1] for item in raw_data],
+            }
+        else:
+            data = {"data": raw_data}
+    elif isinstance(raw_data, dict):
+        data = raw_data
+    else:
+        data = {"data": [raw_data]}
+
+    selected_type = str(
+        data.get("chart_type") or data.get("type") or chart_type or "bar"
+    ).strip().lower()
+    if selected_type not in CHART_TYPES:
+        selected_type = "bar"
+
+    categories = (
+        data.get("categories")
+        or data.get("labels")
+        or data.get("x")
+        or data.get("x_axis")
+    )
+    if isinstance(categories, dict):
+        categories = categories.get("data")
+
+    rows = data.get("rows")
+    if isinstance(rows, list) and rows and all(isinstance(row, dict) for row in rows):
+        x_field = (
+            data.get("x_field")
+            or data.get("category_field")
+            or data.get("label_field")
+        )
+        if not x_field:
+            x_field = next(
+                (
+                    key
+                    for key in rows[0]
+                    if any(_chart_number(row.get(key)) is None for row in rows)
+                ),
+                next(iter(rows[0])),
+            )
+        categories = [row.get(x_field, "") for row in rows]
+        if not data.get("series"):
+            y_fields = data.get("y_fields") or data.get("value_fields")
+            if isinstance(y_fields, str):
+                y_fields = [y_fields]
+            if not y_fields:
+                y_fields = [
+                    key
+                    for key in rows[0]
+                    if key != x_field
+                    and any(_chart_number(row.get(key)) is not None for row in rows)
+                ]
+            data = {
+                **data,
+                "series": [
+                    {
+                        "name": str(field),
+                        "data": [row.get(field) for row in rows],
+                    }
+                    for field in (y_fields or [])
+                ],
+            }
+
+    raw_series = data.get("series")
+    if raw_series is None and data.get("data") is not None:
+        raw_series = data.get("data")
+    if raw_series is None and data.get("values") is not None:
+        raw_series = data.get("values")
+
+    series = _normalize_series(raw_series, str(data.get("name") or "数据"))
+    series = [item for item in series if any(value is not None for value in item["data"])]
+    if not series:
+        return None
+
+    if not isinstance(categories, list) or not categories:
+        longest = max(len(item["data"]) for item in series)
+        categories = [str(index + 1) for index in range(longest)]
+
+    chart_series: list[dict] = []
+    for item in series:
+        chart_item = {
+            "name": item["name"],
+            "type": selected_type,
+            "data": item["data"],
+            "emphasis": {"focus": "series"},
+        }
+        if selected_type == "line":
+            chart_item.update(
+                {
+                    "smooth": True,
+                    "symbol": "circle",
+                    "symbolSize": 8,
+                    "lineStyle": {"width": 3},
+                    "areaStyle": {"opacity": 0.1},
+                }
+            )
+        else:
+            chart_item.update(
+                {"barMaxWidth": 54, "itemStyle": {"borderRadius": [5, 5, 0, 0]}}
+            )
+        chart_series.append(chart_item)
+
+    option: dict[str, Any] = {
+        "animation": True,
+        "animationDuration": 1200,
+        "animationEasing": "cubicOut",
+        "color": ["#4f8cff", "#45d6a8", "#ffb454", "#ff6b8a", "#9b7bff"],
+        "aria": {"enabled": True},
+        "tooltip": {"trigger": "axis"},
+        "grid": {
+            "left": 52,
+            "right": 24,
+            "top": 56,
+            "bottom": 48,
+            "containLabel": True,
+        },
+        "legend": {"show": len(chart_series) > 1, "top": 8},
+        "xAxis": {
+            "type": "category",
+            "data": [str(item) for item in categories],
+            "axisTick": {"alignWithLabel": True},
+        },
+        "yAxis": {"type": "value"},
+        "series": chart_series,
+    }
+    if chart_title:
+        option["title"] = {
+            "text": str(chart_title),
+            "left": "center",
+            "top": 0,
+            "textStyle": {"fontSize": 16, "fontWeight": 600},
+        }
+    return option
+
+
+def _echarts_option_from_csv(
+    rel_path: str,
+    *,
+    chart_type: str = "bar",
+    chart_title: str = "",
+) -> dict | None:
+    try:
+        _, columns, rows, _ = read_rows(rel_path)
+    except Exception:
+        return None
+    if not rows or not columns:
+        return None
+
+    shown_rows = rows[:MAX_TABLE_ROWS]
+    numeric_columns = [
+        column
+        for column in columns
+        if any(_chart_number(row.get(column)) is not None for row in shown_rows)
+    ]
+    if not numeric_columns:
+        return None
+
+    category_column = next(
+        (column for column in columns if column not in numeric_columns),
+        columns[0],
+    )
+    categories = [
+        row.get(category_column, str(index + 1))
+        for index, row in enumerate(shown_rows)
+    ]
+    series = [
+        {"name": column, "data": [row.get(column) for row in shown_rows]}
+        for column in numeric_columns
+    ]
+    return _build_echarts_option(
+        {
+            "chart_type": chart_type,
+            "categories": categories,
+            "series": series,
+        },
+        chart_type=chart_type,
+        chart_title=chart_title,
+    )
+
+
+def _json_for_script(value: Any) -> str:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return (
+        text.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _render_echarts_scripts(specs: list[dict]) -> str:
+    if not specs:
+        return ""
+    template = """
+<script src="__CDN__"></script>
+<script>
+(() => {
+  const specs = __SPECS__;
+  let initialized = false;
+  const charts = [];
+  function renderCharts() {
+    if (initialized || !window.echarts) return;
+    initialized = true;
+    specs.forEach((spec, index) => {
+      const element = document.getElementById(spec.id);
+      if (!element) return;
+      const chart = window.echarts.init(element, null, { renderer: "canvas" });
+      const option = JSON.parse(JSON.stringify(spec.option));
+      option.animationDelay = (idx) => idx * 60 + index * 120;
+      chart.setOption(option);
+      charts.push(chart);
+    });
+    window.addEventListener("resize", () => charts.forEach((chart) => chart.resize()));
+  }
+  function loadFallback() {
+    const script = document.createElement("script");
+    script.src = "__FALLBACK__";
+    script.onload = renderCharts;
+    script.onerror = () => {
+      document.querySelectorAll(".echart").forEach((element) => {
+        element.textContent = "图表库加载失败，请检查网络后刷新。";
+      });
+    };
+    document.head.appendChild(script);
+  }
+  if (window.echarts) renderCharts();
+  else loadFallback();
+})();
+</script>
+"""
+    return (
+        template.replace("__CDN__", ECHARTS_CDN)
+        .replace("__FALLBACK__", ECHARTS_FALLBACK_CDN)
+        .replace("__SPECS__", _json_for_script(specs))
+    )
+
+
+def _auto_sections(
+    input_steps: list[str],
+    max_sections: int,
+    *,
+    chart_type: str = "bar",
+    chart_title: str = "",
+) -> list[dict]:
     """从 journal 里取最近若干条产物，生成报告章节。"""
     limit = max(1, min(len(input_steps) or 3, MAX_SECTIONS))
 
@@ -210,6 +545,7 @@ def _auto_sections(input_steps: list[str], max_sections: int) -> list[dict]:
         body_md_parts: list[str] = []
         body_html_parts: list[str] = []
         chart_path: str | None = None
+        echarts_options: list[dict] = []
 
         for output in outputs:
             mime = _mime_of(output)
@@ -232,6 +568,14 @@ def _auto_sections(input_steps: list[str], max_sections: int) -> list[dict]:
                 md_table, html_table = _csv_table(output)
                 body_md_parts.append(md_table)
                 body_html_parts.append(html_table)
+                if not echarts_options:
+                    chart_option = _echarts_option_from_csv(
+                        output,
+                        chart_type=chart_type,
+                        chart_title=chart_title,
+                    )
+                    if chart_option:
+                        echarts_options.append(chart_option)
 
         if not body_md_parts:
             body_md_parts.append("（该步骤未产出可展示的文件）")
@@ -243,6 +587,7 @@ def _auto_sections(input_steps: list[str], max_sections: int) -> list[dict]:
                 "body_md": "\n\n".join(body_md_parts),
                 "body_html": "".join(body_html_parts),
                 "chart_path": chart_path,
+                "echarts_options": echarts_options,
             }
         )
 
@@ -259,6 +604,9 @@ def _render_markdown(title: str, sections: list[dict]) -> str:
         parts.append(f"## {heading}")
         parts.append("")
         parts.append(section.get("body_md", ""))
+        if section.get("echarts_options"):
+            parts.append("")
+            parts.append("> 交互式 ECharts 图表仅在 HTML 格式报告中渲染。")
         parts.append("")
 
     return "\n".join(parts).rstrip() + "\n"
@@ -268,6 +616,7 @@ def _render_html(title: str, sections: list[dict], template: str) -> str:
     css = _DEFAULT_CSS if template != "minimal" else _MINIMAL_CSS
 
     body_parts: list[str] = []
+    chart_specs: list[dict] = []
     for section in sections:
         heading = section.get("heading")
         body = section.get("body_html", "")
@@ -275,8 +624,16 @@ def _render_html(title: str, sections: list[dict], template: str) -> str:
         if heading:
             body_parts.append(f"<h2>{escape_xml(heading)}</h2>")
         body_parts.append(body)
+        for option in section.get("echarts_options", []):
+            chart_id = f"mwb-echart-{len(chart_specs)}"
+            body_parts.append(
+                f'<div class="echart" id="{chart_id}" '
+                'role="img" aria-label="交互式数据图表"></div>'
+            )
+            chart_specs.append({"id": chart_id, "option": option})
         body_parts.append("</section>")
 
+    chart_scripts = _render_echarts_scripts(chart_specs)
     return (
         "<!DOCTYPE html>\n"
         '<html lang="zh-CN">\n<head>\n'
@@ -290,13 +647,18 @@ def _render_html(title: str, sections: list[dict], template: str) -> str:
         f' · 共 {len(sections)} 个章节</div>\n'
         + "\n".join(body_parts)
         + "\n<footer>MiniWorkBuddy 自动生成</footer>\n"
-        "</div>\n</body>\n</html>\n"
+        "</div>\n"
+        + chart_scripts
+        + "\n</body>\n</html>\n"
     )
 
 
 @register_tool(
     "render_report",
-    description="把若干段落与图表渲染成 HTML 或 Markdown 报告。未给 sections 时自动从本轮产物生成。",
+    description=(
+        "把若干段落与图表渲染成交互式 HTML 或 Markdown 报告。"
+        "图表报告应传 chart_type 和 chart_data，工具会用 ECharts 生成带动画的柱状图或折线图。"
+    ),
     parameters={
         "type": "object",
         "properties": {
@@ -308,7 +670,10 @@ def _render_html(title: str, sections: list[dict], template: str) -> str:
             "sections": {
                 "type": "array",
                 "items": {"type": "object"},
-                "description": "章节数组，元素为 {heading, body, chart_path}",
+                "description": (
+                    "章节数组，元素可包含 heading、body、chart_path、"
+                    "chart_type、chart_data、chart_title"
+                ),
             },
             "input_steps": {
                 "type": ["array", "string"],
@@ -318,7 +683,22 @@ def _render_html(title: str, sections: list[dict], template: str) -> str:
             "output_path": {"type": "string", "description": "输出路径，默认 output/report_<时间戳>.html"},
             "output": {"type": "string", "description": "output_path 的别名（A 的 Mock 计划使用）"},
             "template": {"type": "string", "enum": list(TEMPLATES), "description": "模板：default / minimal", "default": "default"},
-            "include_charts": {"type": "boolean", "description": "是否内联图表，默认 true", "default": True},
+            "include_charts": {"type": "boolean", "description": "是否渲染图表，默认 true", "default": True},
+            "chart_type": {
+                "type": "string",
+                "enum": list(CHART_TYPES),
+                "description": "交互图表类型：bar 柱状图 / line 折线图",
+                "default": "bar",
+            },
+            "chart_title": {"type": "string", "description": "交互图表标题", "default": ""},
+            "chart_data": {
+                "type": ["object", "array"],
+                "description": (
+                    "ECharts 数据 JSON。推荐结构："
+                    "{categories:[...], series:[{name:'销售额', data:[...]}], type:'bar'}；"
+                    "也支持 rows 数组、values 数组或完整 option 对象"
+                ),
+            },
             "format": {"type": "string", "enum": list(REPORT_FORMATS), "description": "输出格式：html / markdown，默认 html", "default": "html"},
         },
         "required": [],
@@ -334,6 +714,9 @@ def render_report(
     output: str | None = None,
     template: str = "default",
     include_charts: bool = True,
+    chart_type: str = "bar",
+    chart_title: str = "",
+    chart_data: dict | list | None = None,
     format: str = "html",
 ) -> dict:
     # ---------- 参数归一化 ----------
@@ -345,6 +728,14 @@ def render_report(
     if tpl not in TEMPLATES:
         return error_result("INVALID_ARGS", f"template 必须是 {list(TEMPLATES)} 之一", {"template": template})
 
+    selected_chart_type = str(chart_type or "bar").strip().lower()
+    if selected_chart_type not in CHART_TYPES:
+        return error_result(
+            "INVALID_ARGS",
+            f"chart_type 必须是 {list(CHART_TYPES)} 之一",
+            {"chart_type": chart_type},
+        )
+
     report_title = str(title or "").strip() or "执行报告"
     if len(report_title) > 200:
         report_title = report_title[:200] + "…"
@@ -355,13 +746,42 @@ def render_report(
     section_inputs = list(sections or [])
     if content_text:
         # Preserve the model-generated deliverable as the first report section.
-        section_inputs.insert(0, {"heading": "", "body": content_text})
+        section_inputs.insert(
+            0,
+            {
+                "heading": "",
+                "body": content_text,
+                "chart_type": selected_chart_type,
+                "chart_title": chart_title,
+                "chart_data": chart_data,
+            },
+        )
+    elif chart_data is not None:
+        section_inputs.insert(
+            0,
+            {
+                "heading": str(chart_title or "数据可视化").strip(),
+                "chart_type": selected_chart_type,
+                "chart_title": chart_title,
+                "chart_data": chart_data,
+            },
+        )
 
     for raw in section_inputs:
         item = _normalize_section(raw)
         heading = item["heading"]
         body = item["body"]
         chart = item["chart_path"]
+        item_chart_type = item["chart_type"] or selected_chart_type
+        echarts_options: list[dict] = []
+        if include_charts and item["chart_data"] is not None:
+            chart_option = _build_echarts_option(
+                item["chart_data"],
+                chart_type=item_chart_type,
+                chart_title=item["chart_title"] or chart_title,
+            )
+            if chart_option:
+                echarts_options.append(chart_option)
 
         table_md, table_html = "", ""
         if include_charts and chart:
@@ -389,12 +809,18 @@ def render_report(
                 "body_md": body_md,
                 "body_html": escape_xml(body).replace("\n", "<br/>") + table_html,
                 "chart_path": chart,
+                "echarts_options": echarts_options,
             }
         )
 
     auto = False
     if not normalized:
-        normalized = _auto_sections(as_list(input_steps), MAX_SECTIONS)
+        normalized = _auto_sections(
+            as_list(input_steps),
+            MAX_SECTIONS,
+            chart_type=selected_chart_type,
+            chart_title=chart_title,
+        )
         auto = bool(normalized)
 
     if not normalized:
@@ -404,8 +830,17 @@ def render_report(
                 "body_md": "未收到任何章节内容，且本轮尚未产生可展示的产物。",
                 "body_html": "<p>未收到任何章节内容，且本轮尚未产生可展示的产物。</p>",
                 "chart_path": None,
+                "echarts_options": [],
             }
         ]
+
+    chart_count = sum(len(section.get("echarts_options", [])) for section in normalized)
+    if fmt == "markdown" and chart_count:
+        return error_result(
+            "INVALID_ARGS",
+            "ECharts 动态图表仅支持 HTML；请设置 format=html",
+            {"chart_count": chart_count},
+        )
 
     # ---------- 渲染 ----------
     if fmt == "markdown":
@@ -428,7 +863,7 @@ def render_report(
     journal_record(
         "render_report",
         outputs=[target],
-        note=f"format={fmt}, sections={len(normalized)}",
+        note=f"format={fmt}, sections={len(normalized)}, charts={chart_count}",
     )
 
     return {
@@ -439,6 +874,7 @@ def render_report(
             "format": fmt,
             "template": tpl,
             "sections_count": len(normalized),
+            "charts_count": chart_count,
             "content_chars": len(content_text),
             "auto_generated": auto,
             "size": size,

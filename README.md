@@ -37,6 +37,60 @@ $env:LLM_MOCK='0'
 
 > `backend/server.py` 仅用于前端和工具的独立联调桩，不是最终 Agent 服务。最终服务必须使用 `backend.app:app`。
 
+
+## 桌面应用版
+
+桌面版使用 pywebview 打开原生窗口，并在后台线程启动同一个 FastAPI 应用，用户不需要手动执行 uvicorn 命令。
+
+开发模式运行：
+
+```powershell
+.\.venv\Scripts\python.exe desktop_app.py
+```
+
+桌面版固定连接：
+
+```text
+http://127.0.0.1:8000/
+```
+
+模型 API Key、Base URL 和模型名仍在页面右上角“模型设置”中填写。桌面版运行数据保存在：
+
+```text
+%LOCALAPPDATA%\MiniWorkBuddy\
+```
+
+其中包括可持久化的 `workspace/`、Session、报告、Trace 和 `.env`。
+
+### 打包 Windows EXE
+
+双击运行：
+
+```text
+build_exe.bat
+```
+
+脚本会安装 `backend\requirements.txt` 和 `desktop_requirements.txt`，然后执行 PyInstaller。产物位于：
+
+```text
+dist\MiniWorkBuddy.exe
+```
+
+打包命令会包含：
+
+- `frontend/` 静态页面
+- `backend/` Python 包和样例数据
+- `.env.example`
+- pywebview 与 uvicorn 的动态依赖
+
+不会把开发机的 `.env` 或真实 API Key 打进 EXE。首次启动时会把 `.env.example` 复制到 `%LOCALAPPDATA%\MiniWorkBuddy\.env`，并复制样例 CSV 到用户 workspace。
+
+### 资源路径
+
+开发环境从仓库根目录加载 `frontend/`；PyInstaller onefile 环境通过 `sys._MEIPASS` 加载。报告和 Session 不写入 `_MEIPASS` 临时目录，而是写入 `%LOCALAPPDATA%\MiniWorkBuddy\workspace`，避免程序退出后丢失。
+
+关闭桌面窗口时会触发 `uvicorn.Server.should_exit`，等待后台线程安全结束；启动或关闭异常会写入 `%LOCALAPPDATA%\MiniWorkBuddy\desktop.log` 并显示错误对话框。
+
 ## 主要接口
 
 - `POST /api/tasks`

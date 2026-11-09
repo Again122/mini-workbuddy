@@ -11,11 +11,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from backend.paths import resource_root, workspace_root
+
 from .errors import SandboxViolation
 
-# backend/tools/sandbox.py -> parents[0]=tools, [1]=backend, [2]=仓库根
-BACKEND_ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE_ROOT = (BACKEND_ROOT / "workspace").resolve()
+# PyInstaller onefile extracts code/resources under sys._MEIPASS.
+BACKEND_ROOT = (resource_root() / "backend").resolve()
+WORKSPACE_ROOT = workspace_root()
 
 MAX_WRITE_BYTES = 5 * 1024 * 1024
 MAX_READ_BYTES = 8 * 1024 * 1024

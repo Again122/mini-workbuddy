@@ -144,7 +144,7 @@ data: {"session_id":"...","type":"step_start",...}
 | `step_start` | 某个步骤开始执行；`args` 为该步骤参数 |
 | `tool_result` | 某个步骤执行完成；失败、跳过和执行成功都使用此事件 |
 | `need_confirm` | 危险工具等待用户确认；前端必须调用确认接口，流会保持打开 |
-| `replan` | 工具失败后开始重新规划；`artifact` 包含失败 Observation 和重规划次数 |
+| `replan` | 工具执行失败后启动自我修复；`artifact` 包含失败步骤、结构化 Observation、Traceback 文本和重规划次数 |
 | `final` | 整个任务结束；`artifact` 为任务汇总结果；用户拒绝危险操作时 `status` 为 `skipped` |
 | `error` | 规划或执行失败；`message` 为错误说明 |
 
@@ -195,19 +195,19 @@ data: {"session_id":"...","type":"step_start",...}
 6. `make_chart`
 7. `render_report`
 8. `export_zip`
-9. `write_file`
+9. `write_code_file`
+10. `write_file`
 
-Mock 模式的固定计划只使用其中 5 个：
+Mock 模式的固定计划只使用其中 4 个：
 
 1. `read_csv`
 2. `clean_data`
 3. `compute_stats`
-4. `make_chart`
-5. `render_report`
+4. `render_report`（读取统计 CSV 并生成 ECharts HTML 报告）
 
 工具执行采用真实注册表优先策略：`backend/tools/registry.py` 中存在同名真实工具时优先调用；某个工具尚未交付时，仅该工具回退到本地 Mock。
 
-此外，`write_file` 是危险工具，执行前必须发送 `need_confirm` 并等待用户确认。
+此外，`write_file` 和 `write_code_file` 是危险工具，执行前必须发送 `need_confirm` 并等待用户确认。代码生成任务固定使用 `write_code_file`，参数为 `path`、`content`、`language`。
 
 所有文件路径参数均以 `backend/workspace/` 为根目录，禁止绝对路径和包含 `..` 的路径穿越。
 
@@ -315,7 +315,7 @@ backend/workspace/sessions/{session_id}/trace.jsonl
 - `record_type: "state"`：`turn_started`、`confirmation_resolved`、`turn_finished` 等状态更新。
 - SSE 事件：`plan`、`step_start`、`tool_result`、`need_confirm`、`replan`、`final`、`error`。
 
-多轮任务会先读取旧 trace，提取之前的任务、计划、工具 Observation 和终态结果，再与当前新任务一起注入 LLM。历史上下文按字符预算从最新记录向前截断，可通过 `LLM_MAX_CONTEXT_CHARS` 调整，默认 12000 字符。
+多轮任务会先读取旧 trace，并按轮次压缩为“历史任务目标 + 历史执行轨迹 + 最终结论 + 可复用文件”。Goal 与最终结论始终保留；中间 `step_start` / `tool_result` 会被合并为简短轨迹。模型需要旧文件细节时，应通过 `read_csv` 或 `read_text` 按路径重新加载。历史上下文仍受 `LLM_MAX_CONTEXT_CHARS`（默认 12000 字符）保护。
 
 ### `GET /api/sessions/{session_id}`
 
@@ -373,6 +373,10 @@ backend/workspace/sessions/{session_id}/trace.jsonl
 
 - 真实 LLM 单次 HTTP 请求默认超时为 60 秒，可通过 `OPENAI_TIMEOUT_SECONDS` 调整。
 - 一次完整规划流程默认总超时为 120 秒，可通过 `LLM_TOTAL_TIMEOUT_SECONDS` 调整。
+- 模型提供方返回 `429` 或 `5xx` 时，客户端默认最多尝试 5 次，并使用指数退避与随机抖动；可通过 `LLM_MAX_ATTEMPTS` 调整尝试次数。
+- Plan 响应先使用严格 JSON 解析，失败后使用 `json-repair` 自动修复；格式重试最多 2 次。
+- 两次仍无法生成合法 Plan 时，SSE 返回 `error`，message 为：`AI 返回格式异常，请换个说法重试，或检查模型是否支持 JSON 模式。`
+- 每次真实 LLM 请求都会记录并打印 `prompt_tokens`、`completion_tokens` 和 `total_tokens`；桌面版同时写入 `desktop.log`。
 - 超时会被转换成 `error` 事件推送给前端，不会无限等待。
 
 

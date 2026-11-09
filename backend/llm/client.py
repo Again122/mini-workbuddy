@@ -8,21 +8,30 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import random
 import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from json_repair import repair_json
 from openai import AsyncOpenAI
+from pydantic import ValidationError
 
 from backend.agent.schemas import Plan
+from backend.paths import env_file_path
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MAX_PLAN_STEPS = 12
+MAX_PLAN_FORMAT_ATTEMPTS = 2
 DEFAULT_MAX_CONTEXT_CHARS = 12000
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 120.0
+DEFAULT_MAX_ATTEMPTS = 5
+PLAN_FORMAT_ERROR_MESSAGE = "AI 返回格式异常，请换个说法重试，或检查模型是否支持 JSON 模式。"
+TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+
+logger = logging.getLogger(__name__)
 
 MODEL_PROVIDERS: dict[str, dict[str, Any]] = {
     "deepseek": {
@@ -84,73 +93,55 @@ def get_provider_config(provider: str | None) -> dict[str, Any] | None:
     return MODEL_PROVIDERS.get(provider.strip().lower())
 
 TOOL_CATALOG: dict[str, str] = {
-    "list_files": "列出工作区文件。args 示例：{\"path\":\"data\",\"recursive\":false,\"pattern\":\"*.csv\"}",
-    "read_csv": "读取 CSV 摘要。args 示例：{\"path\":\"data/sales.csv\"}",
-    "read_text": "读取文本文件。args 示例：{\"path\":\"data/notes.txt\",\"max_chars\":20000}",
-    "clean_data": "清洗 CSV。args 示例：{\"input_step\":\"step-1\",\"dropna\":true,\"deduplicate\":true}",
-    "compute_stats": "数值统计与分组聚合。args 示例：{\"input_step\":\"step-2\",\"group_by\":\"region\",\"metric\":\"sales\"}",
-    "make_chart": "生成 SVG 图表。args 示例：{\"input_step\":\"step-3\",\"chart_type\":\"bar\",\"x\":\"region\",\"y\":\"sales\"}",
-    "render_report": "生成 HTML/Markdown 成品。纯文本创作必须把完整正文放入 content。args 示例：{\"title\":\"北京旅游攻略\",\"content\":\"完整攻略正文\",\"format\":\"html\",\"output_path\":\"output/beijing_guide.html\"}",
-    "export_zip": "打包产物为 ZIP。args 示例：{\"files\":[\"output/report.html\"],\"output_path\":\"output/bundle.zip\"}",
-    "write_file": "写入文本文件，执行前会请求用户确认。args 示例：{\"path\":\"output/report.md\",\"content\":\"# 报告\"}",
+    "list_files": "发现文件；args: path?, pattern?, recursive?, limit?。超过 10 个时只返回最新/匹配项。",
+    "read_csv": "读取 CSV 摘要，返回列名、最多 5 行样本和总行数；args: path, preview_rows?。",
+    "read_text": "按需读取文本；args: path, offset?, max_chars?。",
+    "clean_data": "清洗 CSV；args: input_path?/input_step?, output_path?, dropna?, deduplicate?。",
+    "compute_stats": "统计/分组聚合；args: input_path?/input_step?, columns?, metric?, group_by?, agg?, top_n?。",
+    "make_chart": "生成独立 SVG；最终报告内图表不要使用，args: input_step?, chart_type?, x?, y?。",
+    "render_report": "生成 HTML/Markdown 成品；args: title?, content?, format=html|markdown?, output_path?, chart_type?, chart_data?, input_steps?。",
+    "export_zip": "打包产品；args: files?, output_path?, base_dir?。",
+    "write_code_file": "危险操作：保存代码；args: path, content, language。代码任务必须使用。",
+    "write_file": "危险操作：保存普通文本；args: path, content, mode?。",
 }
 
-_TOOL_LINES = "\n".join(
-    f"- {name}: {description}" for name, description in TOOL_CATALOG.items()
-)
+_TOOL_LINES = "\n".join(f"- {name}: {description}" for name, description in TOOL_CATALOG.items())
 
-SYSTEM_PROMPT = f"""你是 MiniWorkBuddy 的意图识别器与规划器。请先判断用户输入是“闲聊”还是“执行任务”。
+SYSTEM_PROMPT = f"""你是 MiniWorkBuddy 的意图识别器和规划器。唯一输出必须是合法 JSON 对象；不得输出 Markdown、代码围栏、纯代码或解释。无论用户要求代码、文章还是数据任务，都必须把正文放入 JSON 字符串字段。
 
-可用工具（任务模式只能使用以下工具名）：
+工具（仅可使用这些名称；args 必须是对象）：
 {_TOOL_LINES}
 
-输出必须是一个 JSON 对象，不得包含 Markdown、代码围栏、解释或任何额外文本。
+模式规则：
+- 闲聊/问候/身份/感谢/告别：is_chat=true，reply_content 非空，goal=""，steps=[]。
+- 需要工具：is_chat=false，reply_content=null，生成 goal 和 1-{MAX_PLAN_STEPS} 个 steps。
 
-如果用户输入的是闲聊、问候、身份询问、感谢、告别，或与执行任务无关的内容：
-- 不要生成步骤。
-- 直接回复一段友好、简洁的文本。
-- 返回 is_chat: true 和 reply_content。
+硬规则：
+1. step id 唯一，使用 step-1、step-2；tool 必须来自上方清单。
+2. 只规划，不声称工具已经执行；不要虚构文件或列名。
+3. 路径必须相对 workspace，禁止绝对路径和 ..。
+4. 代码任务必须用 write_code_file：path 用正确扩展名，content 放完整可保存代码，language 写 html/css/javascript/python 等；代码不得出现在 JSON 外。
+5. 攻略/文章/文案等非代码文本用 render_report，content 写完整正文，不得留空或占位。
+6. 非数据任务禁止调用 read_csv、compute_stats、make_chart。
+7. 报告需要图表时直接用 render_report(format=html, chart_type=bar|line, chart_data 或 input_steps)，不要先生成静态 SVG。
+8. 历史上下文是压缩摘要；需要旧文件细节时必须按路径调用 read_csv 或 read_text 重新加载，不得猜测。
+9. write_file 和 write_code_file 会触发用户确认。
 
-闲聊输出结构：
-{{
-  "is_chat": true,
-  "reply_content": "你的回复",
-  "goal": "",
-  "steps": []
-}}
-
-如果用户输入的是需要工具执行的任务：
-- 返回 is_chat: false。
-- 生成 goal 和 steps。
-
-任务输出结构：
+唯一标准示例：
 {{
   "is_chat": false,
   "reply_content": null,
-  "goal": "任务目标",
+  "goal": "分析销售数据并生成报告",
   "steps": [
     {{
       "id": "step-1",
-      "title": "步骤名称",
+      "title": "读取销售数据",
       "tool": "read_csv",
       "args": {{"path": "data/sales.csv"}},
-      "reason": "执行该步骤的原因"
+      "reason": "获取列名、样本和总行数"
     }}
   ]
 }}
-
-约束：
-1. is_chat 为 false 时，steps 数量必须在 1 到 {MAX_PLAN_STEPS} 之间。
-2. is_chat 为 true 时，steps 必须为空数组，reply_content 必须非空。
-3. step id 必须唯一并使用 step-1、step-2 这样的格式。
-4. tool 必须是上方清单中的工具名，args 必须是 JSON 对象。
-5. 文件路径必须位于工作区内，不得使用 ../ 或绝对路径。
-6. 不要虚构不存在的文件，也不要输出契约以外的字段。
-7. 只规划任务，不要声称已经执行工具。
-8. write_file 属于危险操作，执行前必须由用户确认。
-9. 纯文本生成任务强限制：如果用户要求“写攻略”“写文章”“写一段代码”“写文案”“写方案”等不需要读取数据文件的任务，绝对不要调用 read_csv、compute_stats、make_chart。
-10. 对于纯文本生成任务，你必须亲自生成完整正文，并把正文直接写入工具参数。优先使用 render_report，参数必须包含 title、content、format、output_path；其中 content 是最终成品正文，不得为空、不得写占位内容、不得依赖工具自动补全；content 使用纯文本或 Markdown 文本，不要包含 <html>、<body> 等文档骨架。也可以使用 write_file，将正文放入 content，并指定 .html 或 .md 的 path。
-11. 纯文本生成任务只规划 1 个交付步骤；render_report 的 content 应包含完整的攻略、文章、代码或文案正文。
 """
 
 MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (
@@ -181,27 +172,79 @@ MOCK_PLAN_STEPS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "step-4",
-        "title": "生成图表",
-        "tool": "make_chart",
-        "args": {"input_step": "step-3", "chart_type": "bar", "x": "region", "y": "sales"},
-        "reason": "将区域销售额对比转换为直观的图表",
-    },
-    {
-        "id": "step-5",
-        "title": "生成报告",
+        "title": "生成交互式图表报告",
         "tool": "render_report",
         "args": {
-            "input_steps": ["step-3", "step-4"],
+            "input_steps": ["step-3"],
             "format": "html",
+            "chart_type": "bar",
+            "chart_title": "各区域销售额",
             "output": "artifacts/sales_report.html",
         },
-        "reason": "汇总分析结论和图表，交付最终报告",
+        "reason": "读取统计 CSV，并使用 ECharts 渲染带动画的柱状图报告",
     },
 )
 
 
 class LLMResponseError(RuntimeError):
     """Raised after all JSON or provider retry attempts are exhausted."""
+
+
+class LLMPlanFormatError(LLMResponseError):
+    """Raised when the model cannot produce a valid plan after format retries."""
+
+    def __init__(self, detail: str = "") -> None:
+        self.detail = detail[:2000]
+        super().__init__(PLAN_FORMAT_ERROR_MESSAGE)
+
+
+def _provider_status_code(exc: Exception) -> int | None:
+    """Extract an HTTP status from OpenAI-compatible SDK exceptions."""
+
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code
+    response = getattr(exc, "response", None)
+    response_status = getattr(response, "status_code", None)
+    return response_status if isinstance(response_status, int) else None
+
+
+def _is_transient_provider_error(exc: Exception) -> bool:
+    status_code = _provider_status_code(exc)
+    if status_code in TRANSIENT_HTTP_STATUS_CODES:
+        return True
+    return type(exc).__name__ in {
+        "APIConnectionError",
+        "APITimeoutError",
+        "InternalServerError",
+        "RateLimitError",
+    }
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """Read an optional Retry-After hint from a provider response."""
+
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw_value = headers.get("retry-after")
+    if raw_value is None:
+        return None
+    try:
+        return max(0.0, float(raw_value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _transient_retry_delay(exc: Exception, attempt: int) -> float:
+    """Use exponential backoff with jitter for overloaded providers."""
+
+    hinted_delay = _retry_after_seconds(exc)
+    if hinted_delay is not None:
+        return min(30.0, hinted_delay)
+    exponential_delay = min(20.0, 2.0 ** attempt)
+    return exponential_delay + random.uniform(0.0, exponential_delay * 0.25)
 
 
 def _mock_chat_reply(text: str) -> str | None:
@@ -248,7 +291,7 @@ def build_mock_plan(goal: str) -> dict[str, Any]:
 def _load_dotenv(path: Path | None = None) -> None:
     """Load simple KEY=VALUE entries without overriding process environment."""
 
-    env_path = path or PROJECT_ROOT / ".env"
+    env_path = path or env_file_path()
     if not env_path.is_file():
         return
 
@@ -280,6 +323,51 @@ def _extract_json_object(text: str) -> str:
     if start == -1 or end < start:
         raise ValueError("LLM response does not contain a JSON object")
     return candidate[start : end + 1]
+
+
+def safe_parse_plan(raw_text: str) -> Plan:
+    """Parse a model plan with strict JSON first and json-repair as fallback."""
+
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        raise LLMPlanFormatError("empty model response")
+
+    text = raw_text.strip()
+    parse_error: Exception | None = None
+    parsed: Any = None
+
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        parse_error = exc
+
+    if parsed is None:
+        try:
+            candidate = _extract_json_object(text)
+        except Exception as exc:
+            raise LLMPlanFormatError(str(exc)) from exc
+
+        try:
+            parsed = json.loads(candidate)
+        except (json.JSONDecodeError, ValueError) as exc:
+            parse_error = exc
+            try:
+                repaired = repair_json(candidate)
+                parsed = json.loads(repaired)
+            except Exception as repair_exc:
+                raise LLMPlanFormatError(
+                    f"{type(parse_error).__name__}: {parse_error}; "
+                    f"repair failed: {type(repair_exc).__name__}: {repair_exc}"
+                ) from repair_exc
+
+    try:
+        return Plan.model_validate(parsed)
+    except ValidationError as exc:
+        raise LLMPlanFormatError(f"plan validation failed: {exc}") from exc
+    except Exception as exc:
+        raise LLMPlanFormatError(
+            f"plan parsing failed: {type(exc).__name__}: {exc}"
+        ) from exc
+
 
 class LLMClient:
     """OpenAI-compatible planner with deterministic mock mode."""
@@ -341,7 +429,7 @@ class LLMClient:
         configured_attempts = (
             max_attempts
             if max_attempts is not None
-            else int(os.getenv("LLM_MAX_ATTEMPTS", "3"))
+            else int(os.getenv("LLM_MAX_ATTEMPTS", str(DEFAULT_MAX_ATTEMPTS)))
         )
         self.max_attempts = max(1, configured_attempts)
         configured_total_timeout = (
@@ -369,6 +457,7 @@ class LLMClient:
 
         self._client = openai_client
         self._client_error: RuntimeError | None = None
+        self.request_usage: list[dict[str, Any]] = []
         if not self.mock and self._client is None:
             try:
                 self._client = self._create_openai_client()
@@ -450,9 +539,36 @@ class LLMClient:
                 f"LLM 请求超时（{self.timeout:g} 秒）"
             ) from exc
 
+        usage = getattr(response, "usage", None)
+        prompt_tokens = getattr(usage, "prompt_tokens", None)
+        completion_tokens = getattr(usage, "completion_tokens", None)
+        total_tokens = getattr(usage, "total_tokens", None)
+        usage_record = {
+            "model": self.model,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+        }
+        self.request_usage.append(usage_record)
+        logger.info(
+            "LLM request usage model=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+            self.model,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+        )
+        try:
+            print(
+                f"[LLM] prompt_tokens={prompt_tokens} "
+                f"completion_tokens={completion_tokens} total_tokens={total_tokens}",
+                flush=True,
+            )
+        except Exception:
+            pass
+
         content = response.choices[0].message.content
         if not isinstance(content, str) or not content.strip():
-            raise LLMResponseError("LLM 返回了空内容")
+            raise LLMPlanFormatError("LLM 返回了空内容")
         return content
 
     async def complete(
@@ -473,19 +589,21 @@ class LLMClient:
     ) -> Plan:
         messages = self._build_messages(goal, history)
         last_error = "unknown error"
+        last_status_code: int | None = None
+        last_failure: Exception | None = None
+        format_attempts = 0
 
         for attempt in range(1, self.max_attempts + 1):
             raw_response: str | None = None
             try:
                 raw_response = await self._request_completion(messages)
-                cleaned = _extract_json_object(raw_response)
-                plan = Plan.model_validate_json(cleaned)
+                plan = safe_parse_plan(raw_response)
 
                 if plan.is_chat:
                     return plan
 
                 if not 1 <= len(plan.steps) <= MAX_PLAN_STEPS:
-                    raise ValueError(
+                    raise LLMPlanFormatError(
                         f"计划步数必须在 1 到 {MAX_PLAN_STEPS} 之间，实际为 {len(plan.steps)}"
                     )
 
@@ -493,40 +611,57 @@ class LLMClient:
                     step.tool for step in plan.steps if step.tool not in TOOL_CATALOG
                 ]
                 if unknown_tools:
-                    raise ValueError(f"计划包含未知工具：{', '.join(unknown_tools)}")
+                    raise LLMPlanFormatError(
+                        f"计划包含未知工具：{', '.join(unknown_tools)}"
+                    )
                 return plan
             except asyncio.CancelledError:
                 raise
+            except LLMPlanFormatError as exc:
+                last_failure = exc
+                last_status_code = None
+                last_error = f"{type(exc).__name__}: {exc.detail}"
+                format_attempts += 1
+                if format_attempts >= MAX_PLAN_FORMAT_ATTEMPTS:
+                    raise LLMPlanFormatError(exc.detail) from exc
+
+                if raw_response:
+                    messages.append(
+                        {"role": "assistant", "content": raw_response[:8000]}
+                    )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "上一次响应不是合法的 Plan JSON。"
+                            "你必须只输出一个 JSON 对象，严禁输出纯代码、Markdown 或解释。"
+                            "如果用户要求生成代码，请在 JSON 的 steps[].args 中调用 "
+                            "write_code_file，并把完整代码放入 args.content。"
+                        ),
+                    }
+                )
+                await asyncio.sleep(0.25 * format_attempts)
             except Exception as exc:
+                last_failure = exc
+                last_status_code = _provider_status_code(exc)
                 last_error = f"{type(exc).__name__}: {exc}"
                 if attempt >= self.max_attempts:
                     break
 
-                if raw_response:
-                    messages.append(
-                        {"role": "assistant", "content": raw_response[:6000]}
-                    )
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                f"上一次响应未通过 JSON 校验：{last_error}\n"
-                                "请只返回修正后的 JSON 对象，不要包含 Markdown 或解释。"
-                            ),
-                        }
-                    )
+                if _is_transient_provider_error(exc):
+                    await asyncio.sleep(_transient_retry_delay(exc, attempt))
                 else:
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                f"上一次调用失败：{last_error}\n"
-                                "请严格按系统提示返回一个合法 JSON 计划。"
-                            ),
-                        }
-                    )
-                await asyncio.sleep(min(2.0, 0.4 * attempt))
+                    await asyncio.sleep(min(2.0, 0.4 * attempt))
 
+        if isinstance(last_failure, LLMPlanFormatError):
+            raise LLMPlanFormatError(last_failure.detail) from last_failure
+        if last_status_code in {429, 500, 502, 503, 504}:
+            raise LLMResponseError(
+                f"大模型服务暂时不可用（HTTP {last_status_code}），"
+                f"已自动重试 {self.max_attempts} 次。"
+                "这通常表示模型提供方繁忙，不是公网隧道故障；"
+                "请稍后重试，或在模型设置中切换其他提供商。"
+            )
         raise LLMResponseError(
             f"LLM 计划生成失败，已尝试 {self.max_attempts} 次；最后错误：{last_error}"
         )

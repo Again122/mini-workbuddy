@@ -1,15 +1,16 @@
-"""基础文件工具：list_files / read_csv / read_text / write_file。
+"""基础文件工具：list_files / read_csv / read_text / write_file / write_code_file。
 
 约定：
 1. 所有路径必须经 sandbox 校验，越界抛 SandboxViolation
 2. 所有异常由 errors.guard 捕获，返回统一结构
    {"ok": True, "data": ...} / {"ok": False, "error": {...}}
-3. write_file 标记 dangerous=True，供内核接入二次确认
+3. write_file 与 write_code_file 标记 dangerous=True，供内核接入二次确认
 """
 
 from __future__ import annotations
 
 import csv
+import mimetypes
 from datetime import datetime
 
 from .csv_utils import read_rows
@@ -25,6 +26,8 @@ from .sandbox import (
 )
 
 MAX_PREVIEW_ROWS = 50
+MAX_PROMPT_PREVIEW_ROWS = 5
+MAX_PROMPT_FILE_ITEMS = 10
 MAX_TEXT_CHARS = 200_000
 DEFAULT_TEXT_CHARS = 20_000
 
@@ -68,12 +71,9 @@ def list_files(
 
     iterator = target.rglob(pattern) if recursive else target.glob(pattern)
 
-    entries: list[dict] = []
-    truncated = False
+    candidates: list[dict] = []
+    total_count = 0
     for item in iterator:
-        if len(entries) >= limit:
-            truncated = True
-            break
         try:
             is_dir = item.is_dir()
         except OSError:
@@ -84,7 +84,8 @@ def list_files(
             stat = item.stat()
         except OSError:
             continue
-        entries.append(
+        total_count += 1
+        candidates.append(
             {
                 "name": item.name,
                 "path": to_workspace_relative(item),
@@ -94,7 +95,24 @@ def list_files(
             }
         )
 
-    entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+    output_limit = min(limit, MAX_PROMPT_FILE_ITEMS)
+    if total_count > MAX_PROMPT_FILE_ITEMS:
+        # Pattern filtering already keeps relevant names; newest entries win when truncating.
+        candidates.sort(
+            key=lambda e: (e["type"] == "dir", e["mtime"], e["name"].lower()),
+            reverse=True,
+        )
+    else:
+        candidates.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+
+    entries = candidates[:output_limit]
+    omitted_count = max(0, total_count - len(entries))
+    message = (
+        f"共发现 {total_count} 个匹配条目，仅返回最新的 {len(entries)} 个，"
+        f"其余 {omitted_count} 个已省略。"
+        if omitted_count
+        else f"共发现 {total_count} 个匹配条目。"
+    )
 
     return {
         "ok": True,
@@ -102,7 +120,10 @@ def list_files(
             "path": to_workspace_relative(target),
             "entries": entries,
             "count": len(entries),
-            "truncated": truncated,
+            "total_count": total_count,
+            "omitted_count": omitted_count,
+            "truncated": omitted_count > 0,
+            "message": message,
         },
     }
 
@@ -135,23 +156,34 @@ def read_csv(
 
     target, columns, rows, ragged = read_rows(path, encoding=encoding, delimiter=delimiter)
 
-    preview = [[row.get(col, "") for col in columns] for row in rows[:preview_rows]]
+    sample_count = min(len(rows), preview_rows, MAX_PROMPT_PREVIEW_ROWS)
+    preview = [[row.get(col, "") for col in columns] for row in rows[:sample_count]]
+    rel_path = to_workspace_relative(target)
 
     # read_csv 不产出文件，但仍要登记输入：下游 clean_data / compute_stats
     # 常用 `input_step: "step-1"` 引用它读过的那个 CSV。
     journal_record("read_csv", outputs=[], inputs=[target], note=f"rows={len(rows)}")
+    message = (
+        f"数据已存入本地，路径为 {rel_path}，共 {len(rows)} 行；"
+        f"为控制上下文只返回前 {sample_count} 行样本。"
+        "如需处理请直接调用 clean_data、compute_stats 等工具，"
+        "后续如需重新查看数据请再次调用 read_csv。"
+    )
 
     return {
         "ok": True,
         "data": {
-            "path": to_workspace_relative(target),
+            "path": rel_path,
             "encoding": encoding,
             "delimiter": delimiter,
             "columns": columns,
             "row_count": len(rows),
+            "sample_rows": sample_count,
             "preview": preview,
             "file_size": target.stat().st_size,
             "ragged_rows": ragged,
+            "message": message,
+            "reload_hint": f'如需详细数据，请调用 read_csv(path="{rel_path}")。',
         },
     }
 
@@ -218,6 +250,99 @@ def read_text(
             "offset": offset,
             "truncated": (offset + len(sliced)) < total,
             "file_size": size,
+        },
+    }
+
+
+@register_tool(
+    "write_code_file",
+    description="保存代码文件。用于 HTML/CSS/JavaScript/Python 等代码生成任务，写入前必须由用户确认。",
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "description": "代码文件保存路径，相对 workspace 根目录，例如 output/snake.html",
+            },
+            "content": {
+                "type": "string",
+                "description": "完整代码内容；必须作为 JSON 字符串传入，保留换行、引号和反斜杠",
+            },
+            "language": {
+                "type": "string",
+                "description": "代码语言，例如 html、css、javascript、python、json",
+            },
+            "create_dirs": {
+                "type": "boolean",
+                "description": "父目录不存在时自动创建，默认 true",
+                "default": True,
+            },
+        },
+        "required": ["path", "content", "language"],
+    },
+    dangerous=True,
+)
+@guard
+def write_code_file(
+    path: str,
+    content: str,
+    language: str,
+    create_dirs: bool = True,
+) -> dict:
+    if not isinstance(content, str):
+        return error_result("INVALID_ARGS", "content 必须是字符串", {"type": type(content).__name__})
+    normalized_language = str(language or "").strip().lower()
+    if not normalized_language or len(normalized_language) > 64:
+        return error_result("INVALID_ARGS", "language 必须是非空字符串且不超过 64 字符", {"language": language})
+
+    size = check_write_size(content)
+    target = resolve_for_write(path)
+    if target.exists() and target.is_dir():
+        return error_result("IS_A_DIRECTORY", f"目标是目录：{path}", {"path": path})
+
+    parent = target.parent
+    if not parent.exists():
+        if not create_dirs:
+            return error_result("FILE_NOT_FOUND", f"父目录不存在：{parent.name}", {"parent": str(parent)})
+        parent.mkdir(parents=True, exist_ok=True)
+
+    target.write_text(content, encoding="utf-8", newline="")
+    rel_path = to_workspace_relative(target)
+    mime = {
+        "html": "text/html",
+        "htm": "text/html",
+        "css": "text/css",
+        "javascript": "application/javascript",
+        "js": "application/javascript",
+        "typescript": "application/typescript",
+        "ts": "application/typescript",
+        "python": "text/x-python",
+        "py": "text/x-python",
+        "json": "application/json",
+        "markdown": "text/markdown",
+        "md": "text/markdown",
+    }.get(normalized_language) or mimetypes.guess_type(target.name)[0] or "text/plain"
+
+    journal_record(
+        "write_code_file",
+        outputs=[target],
+        note=f"language={normalized_language}",
+    )
+
+    return {
+        "ok": True,
+        "data": {
+            "path": rel_path,
+            "language": normalized_language,
+            "bytes_written": size,
+            "encoding": "utf-8",
+            "mime": mime,
+            "artifact": {
+                "name": target.name,
+                "path": rel_path,
+                "mime": mime,
+                "size": target.stat().st_size,
+            },
         },
     }
 

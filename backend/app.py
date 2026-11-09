@@ -29,12 +29,13 @@ from backend.agent.schemas import (
     TaskRequest,
 )
 from backend.llm.client import LLMClient
+from backend.paths import frontend_root
 
 
 logger = logging.getLogger("miniworkbuddy.api")
 WORKSPACE_ROOT = SESSIONS_ROOT.parent
 OUTPUT_ROOT = (WORKSPACE_ROOT / "output").resolve()
-FRONTEND_DIR = (Path(__file__).resolve().parents[1] / "frontend").resolve()
+FRONTEND_DIR = frontend_root()
 
 
 def _resolve_artifact_file(session_id: str, filename: str) -> Path:

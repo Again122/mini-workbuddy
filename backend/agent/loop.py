@@ -6,6 +6,8 @@ No Agent framework is used. Every state transition is explicit in this module.
 from __future__ import annotations
 
 import asyncio
+import json
+import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from copy import deepcopy
 from typing import Any
@@ -17,8 +19,7 @@ from backend.agent.executor import (
     is_dangerous_tool,
 )
 from backend.agent.schemas import AgentEvent, EventStatus, EventType, Step
-from backend.llm.client import LLMClient
-
+from backend.llm.client import LLMClient, LLMPlanFormatError
 
 MAX_STEPS = 12
 MAX_REPLANS = 2
@@ -85,6 +86,9 @@ class AgentLoop:
             plan = await self._llm_client.generate_plan(task, history=history[:-1])
         except asyncio.CancelledError:
             raise
+        except LLMPlanFormatError as exc:
+            yield self._error_event(session_id, str(exc))
+            return
         except Exception as exc:
             yield self._error_event(session_id, f"生成计划失败：{exc}")
             return
@@ -220,6 +224,10 @@ class AgentLoop:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                traceback_text = traceback.format_exc()
+                if len(traceback_text) > 8000:
+                    traceback_text = "…[traceback truncated]…\n" + traceback_text[-8000:]
+
                 if isinstance(exc, ToolExecutionError):
                     error_code = exc.code
                     error_detail = exc.detail
@@ -236,6 +244,8 @@ class AgentLoop:
                         "code": error_code,
                         "message": str(exc),
                         "detail": error_detail,
+                        "exception_type": type(exc).__name__,
+                        "traceback": traceback_text,
                     },
                     "step_id": step.id,
                     "tool": step.tool,
@@ -274,17 +284,19 @@ class AgentLoop:
                     session_id=session_id,
                     type=EventType.REPLAN,
                     step_id=step.id,
-                    title="重新规划",
+                    title="自我修复",
                     tool=step.tool,
                     args=deepcopy(step.args),
                     status=EventStatus.PENDING,
                     message=(
-                        f"工具执行失败，正在进行第 {replan_attempts}/"
-                        f"{self._max_replans} 次重规划"
+                        "🔄 执行失败，正在自我修复中..."
+                        f"（第 {replan_attempts}/{self._max_replans} 次）"
                     ),
                     artifact={
                         "attempt": replan_attempts,
                         "max_attempts": self._max_replans,
+                        "failed_step": step.model_dump(mode="json"),
+                        "traceback": traceback_text,
                         "observation": observation,
                     },
                 )
@@ -293,6 +305,7 @@ class AgentLoop:
                     task=task,
                     failed_step=step,
                     observation=observation,
+                    traceback_text=traceback_text,
                     attempt=replan_attempts,
                     completed_steps=completed_steps,
                 )
@@ -303,6 +316,9 @@ class AgentLoop:
                     )
                 except asyncio.CancelledError:
                     raise
+                except LLMPlanFormatError as exc:
+                    yield self._error_event(session_id, str(exc), step=step)
+                    return
                 except Exception as exc:
                     yield self._error_event(
                         session_id,
@@ -384,17 +400,25 @@ class AgentLoop:
         task: str,
         failed_step: Step,
         observation: dict[str, Any],
+        traceback_text: str,
         attempt: int,
         completed_steps: list[str],
     ) -> str:
+        failed_step_json = json.dumps(
+            failed_step.model_dump(mode="json"),
+            ensure_ascii=False,
+            indent=2,
+        )
         return (
             f"原任务：{task}\n"
-            f"失败步骤：{failed_step.id} / {failed_step.title} / {failed_step.tool}\n"
-            f"Observation：{observation}\n"
+            "失败步骤详情：\n"
+            f"{failed_step_json}\n"
+            f"系统报错 Traceback：\n{traceback_text}\n"
+            f"结构化 Observation：{json.dumps(observation, ensure_ascii=False)}\n"
             f"已完成步骤：{completed_steps}\n"
-            f"这是第 {attempt}/{self._max_replans} 次重规划。"
-            "请基于已有执行上下文，只规划尚未完成且能修复失败的后续步骤；"
-            "不要重复已成功完成的步骤。"
+            f"这是第 {attempt}/{self._max_replans} 次重规划。\n"
+            "请在修复错误后重新生成计划，确保不要再次犯同样的错误。\n"
+            "只规划尚未完成且能修复失败的后续步骤；不要重复已成功完成的步骤。"
         )
 
     @staticmethod

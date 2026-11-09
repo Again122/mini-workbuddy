@@ -1693,3 +1693,376 @@ body { scroll-padding-bottom: var(--composer-dock-space); }
   .dashboard-text-content { max-height: 560px; padding: 18px; font-size: 12px; }
 }
 
+/* ==========================================================================
+   Ultimate dual-runtime polish (Web + PyWebView desktop)
+   ========================================================================== */
+
+:root {
+  --bg: #0f1115;
+  --bg-soft: #12151c;
+  --surface: rgba(255, 255, 255, 0.05);
+  --surface-solid: #171a22;
+  --surface-2: rgba(255, 255, 255, 0.072);
+  --surface-3: rgba(255, 255, 255, 0.095);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #f5f7ff;
+  --text-dim: #b8bfce;
+  --text-faint: #7f8798;
+  --accent: #6366f1;
+  --accent-2: #8b5cf6;
+  --accent-3: #38bdf8;
+  --glass-bg: rgba(255, 255, 255, 0.05);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-shadow: 0 24px 70px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --composer-dock-space: 238px;
+}
+
+html { background: #0f1115; }
+
+body {
+  background:
+    radial-gradient(circle at 10% -12%, rgba(99, 102, 241, 0.24), transparent 34%),
+    radial-gradient(circle at 92% 0%, rgba(139, 92, 246, 0.17), transparent 31%),
+    radial-gradient(circle at 50% 108%, rgba(56, 189, 248, 0.08), transparent 40%),
+    linear-gradient(180deg, #0f1115 0%, #0d1016 56%, #090b10 100%);
+}
+
+body::before {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.014) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.014) 1px, transparent 1px);
+  background-size: 54px 54px;
+  mask-image: radial-gradient(circle at 50% 0%, black, transparent 72%);
+  -webkit-mask-image: radial-gradient(circle at 50% 0%, black, transparent 72%);
+}
+
+.app { width: min(1180px, calc(100% - 32px)); padding-top: 18px; }
+
+/* Native-app behavior is scoped so the web build keeps browser copy/paste. */
+html.desktop-app,
+html.desktop-app body,
+html.desktop-app .app {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html.desktop-app input,
+html.desktop-app textarea,
+html.desktop-app select,
+html.desktop-app pre,
+html.desktop-app code,
+html.desktop-app .ev-msg,
+html.desktop-app .ev-art,
+html.desktop-app .ev-raw pre,
+html.desktop-app .confirm-body,
+html.desktop-app .chat-bubble-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+html.desktop-app body::after {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 10000;
+  height: 10px;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.52), rgba(0, 0, 0, 0.12) 58%, transparent);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+
+html.desktop-app img,
+html.desktop-app .logo-mark,
+html.desktop-app .btn,
+html.desktop-app .settings-trigger { -webkit-user-drag: none; }
+
+/* Minimal translucent scrollbars. */
+* { scrollbar-width: thin; scrollbar-color: rgba(99, 102, 241, 0.44) transparent; }
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  min-height: 44px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: rgba(129, 140, 248, 0.32);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(129, 140, 248, 0.58); background-clip: padding-box; }
+
+/* Glass surfaces shared by the web and desktop builds. */
+.topbar,
+.settings-card,
+.composer-dock .composer,
+.confirm-card,
+.result-dashboard-card {
+  border: 1px solid var(--glass-border);
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.065), transparent 42%),
+    var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+}
+
+.topbar { top: 12px; border-radius: 17px; border-color: rgba(255, 255, 255, 0.105); }
+.settings-card { border-radius: 22px; }
+
+.composer-dock {
+  border-top-color: rgba(255, 255, 255, 0.085);
+  background:
+    linear-gradient(180deg, rgba(15, 17, 21, 0.72), rgba(9, 11, 16, 0.94) 48%),
+    rgba(15, 17, 21, 0.82);
+  box-shadow: 0 -18px 58px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+}
+
+.composer-dock .composer {
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.055), transparent 42%),
+    rgba(20, 23, 31, 0.72);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+.composer::before,
+.composer-dock::before,
+.topbar::after,
+.settings-card::before {
+  background: linear-gradient(90deg, transparent, rgba(99, 102, 241, 0.8), rgba(139, 92, 246, 0.55), transparent);
+}
+
+/* Adaptive task composer with a clean focus halo. */
+.textarea-shell { background: rgba(7, 9, 14, 0.62); }
+
+.composer textarea,
+.composer-dock .composer textarea {
+  field-sizing: content;
+  min-height: 54px;
+  max-height: 140px;
+  overflow-y: auto;
+  transition: height 90ms linear;
+}
+
+.textarea-shell:hover { border-color: rgba(99, 102, 241, 0.38); }
+
+.textarea-shell:focus-within,
+.composer-dock .textarea-shell:focus-within {
+  border-color: rgba(129, 140, 248, 0.88);
+  background: rgba(9, 12, 20, 0.88);
+  box-shadow:
+    0 0 0 1px rgba(99, 102, 241, 0.42),
+    0 0 0 5px rgba(99, 102, 241, 0.09),
+    0 16px 42px rgba(36, 44, 110, 0.22),
+    inset 0 1px 10px rgba(0, 0, 0, 0.2);
+}
+
+/* Timestamped SSE entries become compact, code-like capsules. */
+.ev {
+  border-left-width: 4px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.032), transparent 44%),
+    rgba(14, 17, 24, 0.72);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.ev-top { gap: 7px; }
+
+.ev-type,
+.ev-status,
+.ev-step,
+.ev-time,
+.ev-tool,
+.ev-msg,
+.ev-raw summary,
+.ev-raw pre { font-family: var(--mono); }
+
+.ev-type,
+.ev-status { border: 1px solid rgba(255, 255, 255, 0.06); background: rgba(3, 6, 12, 0.42); }
+
+.ev-msg {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  border-left: 2px solid var(--event-accent, rgba(129, 140, 248, 0.62));
+  border-radius: 7px;
+  background: rgba(3, 6, 12, 0.38);
+  color: #b8c0cf;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.ev-tool { border-radius: 999px; background: rgba(3, 6, 12, 0.48); color: #9fa9be; }
+.ev-t-plan { --event-accent: #818cf8; }
+.ev-t-step_start { --event-accent: #38bdf8; }
+.ev-t-tool_result { --event-accent: #a78bfa; }
+.ev-t-final { --event-accent: #34d399; }
+.ev-t-error { --event-accent: #fb7185; }
+.ev-t-need_confirm { --event-accent: #fbbf24; }
+.ev-t-replan { --event-accent: #fb923c; }
+.ev-success .ev-msg { border-left-color: #34d399; }
+.ev-error .ev-msg { border-left-color: #fb7185; }
+.ev-running .ev-msg { border-left-color: #38bdf8; }
+.ev-skipped .ev-msg { border-left-color: #fbbf24; }
+
+/* Shared hover lift + subtle light sweep. Text remains fully readable. */
+.btn,
+.settings-trigger,
+.download-primary,
+.ev-link,
+.dashboard-download,
+.settings-close {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  transition:
+    transform 180ms cubic-bezier(.2, .8, .2, 1),
+    box-shadow 180ms ease,
+    border-color 180ms ease,
+    background 180ms ease,
+    color 180ms ease;
+}
+
+.btn::after,
+.settings-trigger::after,
+.download-primary::after,
+.ev-link::after,
+.dashboard-download::after,
+.settings-close::after {
+  content: "";
+  position: absolute;
+  top: -70%;
+  bottom: -70%;
+  left: -55%;
+  z-index: -1;
+  width: 35%;
+  pointer-events: none;
+  transform: skewX(-20deg);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  opacity: 0;
+  transition: left 420ms ease, opacity 160ms ease;
+}
+
+.btn:hover:not(:disabled),
+.settings-trigger:hover,
+.download-primary:hover,
+.ev-link:hover,
+.dashboard-download:hover,
+.settings-close:hover { transform: translateY(-2px); }
+
+.btn:hover:not(:disabled)::after,
+.settings-trigger:hover::after,
+.download-primary:hover::after,
+.ev-link:hover::after,
+.dashboard-download:hover::after,
+.settings-close:hover::after { left: 125%; opacity: 0.62; }
+
+.btn-primary {
+  border-color: rgba(165, 180, 252, 0.32);
+  background: linear-gradient(135deg, #6366f1 0%, #7c3aed 56%, #8b5cf6 100%);
+  box-shadow: 0 11px 30px rgba(99, 102, 241, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.btn-primary:hover:not(:disabled) {
+  box-shadow: 0 17px 40px rgba(99, 102, 241, 0.48), 0 0 26px rgba(139, 92, 246, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+.settings-trigger { border-color: rgba(129, 140, 248, 0.2); background: rgba(99, 102, 241, 0.075); }
+.settings-trigger:hover {
+  border-color: rgba(129, 140, 248, 0.44);
+  background: rgba(99, 102, 241, 0.14);
+  box-shadow: 0 10px 30px rgba(99, 102, 241, 0.18);
+}
+
+/* Compact, no-page-scroll default desktop composition. */
+@media (min-width: 900px) and (max-height: 900px) {
+  .app {
+    width: min(1180px, calc(100% - 28px));
+    padding: 10px 0 16px;
+  }
+
+  .topbar { top: 8px; padding: 10px 14px; }
+  .brand-copy h1 { font-size: 16px; }
+  .logo-mark { width: 38px; height: 38px; border-radius: 12px; }
+
+  .main-shell {
+    margin-top: 13px;
+    gap: 13px;
+    padding-bottom: 218px;
+  }
+
+  .stream-wrap {
+    max-height: calc(100vh - 300px);
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  .stream-head {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    padding: 2px 4px 8px;
+    background: linear-gradient(180deg, rgba(15, 17, 21, 0.96), rgba(15, 17, 21, 0.78) 78%, transparent);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  .empty { padding: 30px 20px; }
+
+  .composer-dock { padding: 6px 14px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .composer-dock .composer { padding: 10px 14px 12px; border-radius: 16px; }
+  .composer-dock .composer-head { margin-bottom: 5px; }
+  .composer-dock .composer-head .section-heading h2 { font-size: 14px; }
+  .composer-dock .session-row { margin-top: 5px; }
+  .composer-dock .textarea-shell { margin-top: 5px; }
+
+  .composer-dock .composer textarea {
+    min-height: 46px;
+    max-height: 104px;
+    padding: 10px 13px 4px;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .composer-dock .textarea-footer { padding: 0 10px 5px; }
+  .composer-dock .composer-actions { margin-top: 5px; }
+  .composer-dock .session-field input { padding: 7px 10px; }
+  .composer-dock .btn { min-height: 34px; }
+  .footer { display: none; }
+
+  .settings-card {
+    width: min(600px, calc(100vw - 40px));
+    max-height: calc(100vh - 36px);
+    overflow-y: auto;
+  }
+}
+
+@media (max-height: 720px) {
+  .composer-dock .composer-head,
+  .composer-dock .textarea-footer { display: none; }
+  .composer-dock .session-row { margin-top: 2px; }
+  .composer-dock .textarea-shell { margin-top: 4px; }
+  .composer-dock .composer textarea { min-height: 42px; }
+}
+
+.desktop-download-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 9px 11px;
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  border-radius: 10px;
+  background: rgba(99, 102, 241, 0.075);
+  color: #aeb9db;
+  font: 10px/1.6 var(--mono);
+}
+
+.desktop-download-hint strong {
+  flex: none;
+  color: #c7d2fe;
+  font-weight: 650;
+}
+
+.desktop-download-hint span { min-width: 0; }
