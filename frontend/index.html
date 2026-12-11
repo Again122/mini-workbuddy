@@ -3,192 +3,287 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#0f1115">
+<meta name="theme-color" content="#17141c">
 <title>MiniWorkBuddy · AI Agent Workspace</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="ambient ambient-one" aria-hidden="true"></div>
-<div class="ambient ambient-two" aria-hidden="true"></div>
-<div class="app">
+<div class="app-shell" id="appShell">
 
-  <header class="topbar">
-    <div class="brand">
-      <div class="logo-mark" aria-hidden="true">
-        <svg viewBox="0 0 32 32" fill="none">
-          <path d="M9.2 9.6h13.6M9.2 16h8.9M9.2 22.4h6.1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-          <path d="M22.8 18.7v7.1M19.3 22.2h7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-          <circle cx="25.4" cy="7.2" r="2.4" fill="currentColor"/>
-        </svg>
+  <!-- ============ 左侧边栏 ============ -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-scroll">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M9.2 9.6h13.6M9.2 16h8.9M9.2 22.4h6.1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M22.8 18.7v7.1M19.3 22.2h7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <circle cx="25.4" cy="7.2" r="2.4" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-name">MiniWorkBuddy</span>
+        <span class="brand-badge">AGENT</span>
       </div>
-      <div class="brand-copy">
-        <h1>MiniWorkBuddy</h1>
-        <p>AI Agent Workspace</p>
-      </div>
-      <span class="dot" aria-hidden="true"></span>
-    </div>
-    <div class="meta">
-      <div class="system-ready">
-        <span class="system-ready-dot" aria-hidden="true"></span>
-        <span>System Ready</span>
-      </div>
-      <label class="field-inline">
-        <span>API</span>
-        <input id="baseUrl" type="text" value="http://127.0.0.1:8000" spellcheck="false" aria-label="后端地址">
-      </label>
-      <div id="conn" class="conn conn-idle">
-        <span class="conn-dot"></span><span id="connText">系统就绪</span>
-      </div>
-      <button id="settingsBtn" class="settings-trigger" type="button" aria-label="打开模型设置">
-        <span class="settings-icon" aria-hidden="true">⚙</span>
-        <span>模型设置</span>
+
+      <button id="newSessionBtn" class="new-chat-btn" type="button">
+        <span class="new-chat-icon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </span>
+        <span>新会话</span>
       </button>
-    </div>
-  </header>
 
-  <div id="result-dashboard" class="result-dashboard" style="display:none;"></div>
+      <button id="pluginsBtn" class="nav-item" type="button">
+        <span class="nav-icon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5l1.9 3.8 4.1.6-3 2.9.7 4.1L10 11.9l-3.7 2 .7-4.1-3-2.9 4.1-.6L10 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        </span>
+        <span>插件</span>
+        <span class="nav-arrow" aria-hidden="true">›</span>
+      </button>
 
-  <section id="settingsModal" class="settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-    <div class="settings-card">
-      <div class="settings-head">
-        <div>
-          <span class="eyebrow">BYOK</span>
-          <h2 id="settingsTitle">模型设置</h2>
-          <p>选择服务商并使用自己的 API Key。留空字段将使用该服务商默认值。</p>
-        </div>
-        <button id="closeSettingsBtn" class="settings-close" type="button" aria-label="关闭设置">×</button>
-      </div>
-      <div class="settings-form">
-        <label class="settings-field">
-          <span>模型提供商</span>
-          <select id="providerSelect">
-            <option value="deepseek">DeepSeek (深度求索)</option>
-            <option value="moonshot">Moonshot (月之暗面/Kimi)</option>
-            <option value="zhipu">Zhipu (智谱GLM)</option>
-            <option value="aliyun">Aliyun (阿里通义千问)</option>
-            <option value="baichuan">Baichuan (百川智能)</option>
-            <option value="siliconflow">SiliconFlow (硅基流动)</option>
-            <option value="ollama">Ollama (本地开源模型)</option>
-            <option value="openai">OpenAI</option>
-          </select>
-        </label>
-        <label class="settings-field">
-          <span>API Key</span>
-          <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
-        </label>
-        <p class="settings-note">* 本地模型(Ollama)通常无需填写 API Key。</p>
-        <label class="settings-field">
-          <span>Base URL</span>
-          <input id="providerBaseUrl" type="text" spellcheck="false" placeholder="https://api.deepseek.com/v1">
-        </label>
-        <label class="settings-field">
-          <span>模型名称</span>
-          <input id="modelNameInput" type="text" spellcheck="false" placeholder="deepseek-chat">
-        </label>
-      </div>
-      <div class="settings-actions">
-        <button id="cancelSettingsBtn" class="btn btn-ghost" type="button">取消</button>
-        <button id="saveSettingsBtn" class="btn btn-primary" type="button">保存设置</button>
-      </div>
-    </div>
-  </section>
-
-  <main class="main-shell">
-    <section id="confirm" class="confirm" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
-      <div class="confirm-card">
-        <div class="confirm-glow" aria-hidden="true"></div>
-        <div class="confirm-head">
-          <span class="confirm-badge">DANGER ZONE</span>
-          <span id="confirmTitle" class="confirm-title">需要确认</span>
-        </div>
-        <p class="confirm-intro">Agent 即将执行可能修改文件的敏感操作，请检查参数后决定是否继续。</p>
-        <pre id="confirmBody" class="confirm-body"></pre>
-        <div class="confirm-actions">
-          <button id="rejectBtn" class="btn btn-ghost" type="button">拒绝</button>
-          <button id="approveBtn" class="btn btn-approve" type="button">允许执行</button>
-        </div>
-      </div>
-    </section>
-
-    <section class="stream-wrap">
-      <div class="stream-head">
-        <div class="section-heading">
-          <span class="eyebrow">Live Trace</span>
-          <h2>执行时间线</h2>
-          <p>实时查看规划、工具调用、确认和最终交付物。</p>
-        </div>
-        <div class="stream-actions">
-          <span id="executionProgress" class="execution-progress" aria-live="polite">等待 Agent 执行...</span>
-          <button id="executionToggleBtn" class="btn btn-ghost btn-small execution-toggle" type="button" aria-expanded="false" aria-controls="execution-process-container">
-            <span>展开/收起执行过程</span>
-            <span class="execution-chevron" aria-hidden="true">⌄</span>
+      <div class="group-head">
+        <span>工作区</span>
+        <span class="group-actions">
+          <button class="group-action" id="workspaceSearchBtn" type="button" title="搜索工作区" aria-label="搜索工作区">
+            <svg viewBox="0 0 18 18" fill="none"><circle cx="7.8" cy="7.8" r="4.6" stroke="currentColor" stroke-width="1.4"/><path d="M11.4 11.4l3.4 3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
           </button>
-          <span class="counter" id="counter">0 条</span>
-        </div>
-      </div>
-      <div id="execution-process-container" class="execution-process">
-        <ol id="stream" class="stream">
-          <li class="empty">
-            <span class="empty-icon" aria-hidden="true">✦</span>
-            <strong>等待任务</strong>
-            <span>输入任务后点击「开始执行」，Agent 的每一步都会显示在这里。</span>
-          </li>
-        </ol>
-      </div>
-    </section>
-  </main>
-
-  <div class="composer-dock">
-    <section class="composer">
-      <div class="composer-head">
-        <div class="section-heading">
-          <span class="eyebrow">New Task</span>
-          <h2>告诉 Agent 你想完成什么</h2>
-          <p>描述目标即可，规划、工具调用和结果汇总由 Agent 自动完成。</p>
-        </div>
-        <span class="shortcut" aria-hidden="true"><kbd>Ctrl</kbd><span>+</span><kbd>Enter</kbd></span>
+          <button class="group-action" id="workspaceSortBtn" type="button" title="排序" aria-label="排序">
+            <svg viewBox="0 0 18 18" fill="none"><path d="M5 4v10M5 4L2.8 6.2M5 4l2.2 2.2M13 14V4M13 14l2.2-2.2M13 14l-2.2-2.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="group-action" id="workspaceAddBtn" type="button" title="新建工作区" aria-label="新建工作区">
+            <svg viewBox="0 0 18 18" fill="none"><path d="M3.5 6V4.2c0-.4.3-.7.7-.7h3l1.4 1.6h5.9c.4 0 .7.3.7.7V7M3.5 6h11c.4 0 .7.3.7.7v6.6c0 .4-.3.7-.7.7h-11c-.4 0-.7-.3-.7-.7V6.7C2.8 6.3 3.1 6 3.5 6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+          </button>
+        </span>
       </div>
 
-      <div class="session-row">
-        <label class="session-field">
-          <span>会话 ID</span>
-          <input id="sessionId" type="text" placeholder="留空创建新会话；填写已有 ID 可继续多轮" spellcheck="false">
+      <nav class="workspace-list" id="workspaceList" aria-label="工作区列表">
+        <button class="ws-item active" type="button" data-workspace="默认工作区">
+          <span class="ws-icon" aria-hidden="true">
+            <svg viewBox="0 0 18 18" fill="none"><path d="M3 5.5c0-1 .8-1.8 1.8-1.8h2.4l1.3 1.5h5.7c1 0 1.8.8 1.8 1.8v6c0 1-.8 1.8-1.8 1.8H4.8C3.8 14.8 3 14 3 13v-7.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="ws-name">默认工作区</span>
+        </button>
+        <button class="ws-item" type="button" data-workspace="新会话">
+          <span class="ws-icon" aria-hidden="true">
+            <svg viewBox="0 0 18 18" fill="none"><rect x="3" y="3.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M6.5 7h5M6.5 10h3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </span>
+          <span class="ws-name">新会话</span>
+        </button>
+        <button class="ws-item" type="button" data-workspace="给自己的皮肤">
+          <span class="ws-icon" aria-hidden="true">
+            <svg viewBox="0 0 18 18" fill="none"><path d="M9 2.6l6.4 3.2v6.4L9 15.4 2.6 12.2V5.8L9 2.6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 6.2a2.8 2.8 0 100 5.6 2.8 2.8 0 000-5.6Z" stroke="currentColor" stroke-width="1.3"/></svg>
+          </span>
+          <span class="ws-name">给自己的皮肤</span>
+          <span class="ws-tag">1个</span>
+        </button>
+      </nav>
+
+      <div class="group-head history-head">
+        <span>最近会话</span>
+      </div>
+      <nav class="session-list" id="sessionList" aria-label="最近会话"></nav>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="user-card">
+        <span class="user-avatar" aria-hidden="true">U</span>
+        <span class="user-meta">
+          <span class="user-name">158****91</span>
+          <span class="user-sub">Local Workspace</span>
+        </span>
+        <button class="version-chip" id="versionBtn" type="button">
+          <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M9 3v8M9 11l-3-3M9 11l3-3M4 14h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          新版本
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ 主工作区 ============ -->
+  <main class="workspace">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="menu-trigger" aria-hidden="true">
+          <svg viewBox="0 0 18 18" fill="none"><path d="M3 5h12M3 9h12M3 13h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </span>
+        <span class="menu-label">应用</span>
+        <span class="menu-label">编辑</span>
+        <span class="topbar-sep"></span>
+        <span class="topbar-title" id="topbarTitle">新会话</span>
+      </div>
+      <div class="topbar-right">
+        <label class="api-inline">
+          <span>API</span>
+          <input id="baseUrl" type="text" value="http://127.0.0.1:8000" spellcheck="false" aria-label="后端地址">
         </label>
-        <button id="newSessionBtn" class="btn btn-ghost btn-small" type="button">
-          <span class="btn-icon" aria-hidden="true">＋</span>
-          <span>新会话</span>
-        </button>
-      </div>
-
-      <div class="textarea-shell">
-        <textarea id="task" rows="4" placeholder="例如：读取 data/sales.csv，按区域统计销售额，生成图表并输出 HTML 报告"></textarea>
-        <div class="textarea-footer">
-          <span class="textarea-hint"><span class="spark" aria-hidden="true">✦</span> 支持数据分析、图表、报告和多轮任务</span>
-          <span id="modelPill" class="model-pill">DeepSeek · deepseek-chat</span>
+        <div id="conn" class="conn conn-idle">
+          <span class="conn-dot"></span><span id="connText">系统就绪</span>
         </div>
-      </div>
-
-      <div class="composer-actions">
-        <span class="hint" id="sessionHint"></span>
-        <button id="stopBtn" class="btn btn-ghost" type="button" disabled>
-          <span class="btn-icon stop-icon" aria-hidden="true"></span>
-          <span>停止</span>
-        </button>
-        <button id="runBtn" class="btn btn-primary" type="button">
-          <span class="btn-icon play-icon" aria-hidden="true"></span>
-          <span>开始执行</span>
+        <button id="settingsBtn" class="icon-btn" type="button" title="模型设置" aria-label="模型设置">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M10 12.6a2.6 2.6 0 100-5.2 2.6 2.6 0 000 5.2Z" stroke="currentColor" stroke-width="1.5"/><path d="M16 11.4l1.1.9-1.3 2.2-1.4-.4a6.6 6.6 0 01-1.7 1l-.3 1.4h-2.6l-.3-1.4a6.6 6.6 0 01-1.7-1l-1.4.4-1.3-2.2 1.1-.9a6.8 6.8 0 010-1.8L4.9 8.7l1.3-2.2 1.4.4a6.6 6.6 0 011.7-1l.3-1.4h2.6l.3 1.4a6.6 6.6 0 011.7 1l1.4-.4 1.3 2.2-1.1.9a6.8 6.8 0 010 1.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
         </button>
       </div>
-    </section>
-  </div>
+    </header>
 
-  <footer class="footer">
-    <span>Local-first Agent Runtime</span>
-    <span class="footer-dot" aria-hidden="true"></span>
-    <span>FastAPI · SSE · Hand-written Loop</span>
-  </footer>
+    <div class="content-scroll" id="contentScroll">
+      <div class="main-shell">
+        <div id="result-dashboard" class="result-dashboard" style="display:none;"></div>
 
+        <!-- 欢迎页 -->
+        <section class="hero" id="hero">
+          <span class="hero-logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none">
+              <path d="M9.2 9.6h13.6M9.2 16h8.9M9.2 22.4h6.1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M22.8 18.7v7.1M19.3 22.2h7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+              <circle cx="25.4" cy="7.2" r="2.4" fill="currentColor"/>
+            </svg>
+          </span>
+          <h1 class="hero-title">让 Agent 帮你完成<span class="preview-chip">预览版</span></h1>
+          <div class="hero-controls">
+            <button class="hero-chip" type="button" id="heroWorkspaceBtn">
+              <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3 5.5c0-1 .8-1.8 1.8-1.8h2.4l1.3 1.5h5.7c1 0 1.8.8 1.8 1.8v6c0 1-.8 1.8-1.8 1.8H4.8C3.8 14.8 3 14 3 13v-7.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+              <span id="heroWorkspaceName">默认工作区</span>
+              <span class="chip-caret" aria-hidden="true">⌄</span>
+            </button>
+            <button class="hero-chip" type="button" id="heroModeBtn">
+              <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="2.4" stroke="currentColor" stroke-width="1.3"/><path d="M9 2.6v2M9 12.4v2M2.6 9h2M12.4 9h2M4.5 4.5l1.4 1.4M12.1 12.1l1.4 1.4M13.5 4.5l-1.4 1.4M5.9 12.1l-1.4 1.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+              <span id="heroModeName">标准模式</span>
+              <span class="chip-caret" aria-hidden="true">⌄</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 输入区：欢迎页居中，工作态固定到底部 -->
+        <section class="composer-panel" id="composerPanel">
+          <div class="composer">
+            <div class="composer-input-row">
+              <textarea id="task" rows="2" spellcheck="false" placeholder="描述你想要构建的内容，/ 调用指令，@ 文件或对话" aria-label="任务描述"></textarea>
+            </div>
+            <div class="composer-toolbar">
+              <div class="toolbar-left">
+                <button class="tool-icon-btn" id="attachBtn" type="button" title="添加内容" aria-label="添加内容">
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M10 5v10M5 10h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                </button>
+                <button class="scope-chip" id="scopeBtn" type="button">
+                  <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.3"/><circle cx="9" cy="9" r="2" stroke="currentColor" stroke-width="1.3"/></svg>
+                  <span id="scopeName">工作区内修改</span>
+                  <span class="chip-caret" aria-hidden="true">⌄</span>
+                </button>
+              </div>
+              <div class="toolbar-right">
+                <button class="model-chip" id="modelChipBtn" type="button" title="模型设置">
+                  <span id="modelPill">DeepSeek · deepseek-chat</span>
+                  <span class="chip-caret" aria-hidden="true">⌄</span>
+                </button>
+                <button id="runBtn" class="send-btn" type="button" title="开始执行 (Ctrl+Enter)" aria-label="开始执行">
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M10 15V5M10 5L5.5 9.5M10 5l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button id="stopBtn" class="send-btn stop-btn" type="button" title="停止" aria-label="停止" disabled>
+                  <svg viewBox="0 0 20 20" fill="none"><rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="composer-subline">
+            <span class="session-inline">会话 <input id="sessionId" type="text" placeholder="留空创建新会话；填写已有 ID 可继续多轮" spellcheck="false" aria-label="会话 ID"></span>
+            <span class="subline-right"><span id="sessionHint">待创建会话</span><span class="shortcut"><kbd>Ctrl</kbd><span>+</span><kbd>Enter</kbd></span></span>
+          </div>
+        </section>
+
+        <!-- 执行时间线 -->
+        <section class="stream-wrap" id="streamWrap">
+          <div class="stream-head">
+            <div class="section-heading">
+              <span class="eyebrow">Live Trace</span>
+              <h2>执行时间线</h2>
+              <p>实时查看规划、工具调用、确认和最终交付物。</p>
+            </div>
+            <div class="stream-actions">
+              <span id="executionProgress" class="execution-progress" aria-live="polite">等待 Agent 执行...</span>
+              <button id="executionToggleBtn" class="btn btn-ghost btn-small execution-toggle" type="button" aria-expanded="false" aria-controls="execution-process-container">
+                <span>展开/收起执行过程</span>
+                <span class="execution-chevron" aria-hidden="true">⌄</span>
+              </button>
+              <span class="counter" id="counter">0 条</span>
+            </div>
+          </div>
+          <div id="execution-process-container" class="execution-process">
+            <ol id="stream" class="stream">
+              <li class="empty">
+                <span class="empty-icon" aria-hidden="true">✦</span>
+                <strong>等待任务</strong>
+                <span>输入任务后点击发送，Agent 的每一步都会显示在这里。</span>
+              </li>
+            </ol>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
 </div>
+
+<!-- ============ 危险操作确认 ============ -->
+<section id="confirm" class="confirm" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="confirm-card">
+    <div class="confirm-glow" aria-hidden="true"></div>
+    <div class="confirm-head">
+      <span class="confirm-badge">DANGER ZONE</span>
+      <span id="confirmTitle" class="confirm-title">需要确认</span>
+    </div>
+    <p class="confirm-intro">Agent 即将执行可能修改文件的敏感操作，请检查参数后决定是否继续。</p>
+    <pre id="confirmBody" class="confirm-body"></pre>
+    <div class="confirm-actions">
+      <button id="rejectBtn" class="btn btn-ghost" type="button">拒绝</button>
+      <button id="approveBtn" class="btn btn-approve" type="button">允许执行</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 模型设置 ============ -->
+<section id="settingsModal" class="settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div class="settings-card">
+    <div class="settings-head">
+      <div>
+        <span class="eyebrow">BYOK</span>
+        <h2 id="settingsTitle">模型设置</h2>
+        <p>选择服务商并使用自己的 API Key。留空字段将使用该服务商默认值。</p>
+      </div>
+      <button id="closeSettingsBtn" class="settings-close" type="button" aria-label="关闭设置">×</button>
+    </div>
+    <div class="settings-form">
+      <label class="settings-field">
+        <span>模型提供商</span>
+        <select id="providerSelect">
+          <option value="deepseek">DeepSeek (深度求索)</option>
+          <option value="moonshot">Moonshot (月之暗面/Kimi)</option>
+          <option value="zhipu">Zhipu (智谱GLM)</option>
+          <option value="aliyun">Aliyun (阿里通义千问)</option>
+          <option value="baichuan">Baichuan (百川智能)</option>
+          <option value="siliconflow">SiliconFlow (硅基流动)</option>
+          <option value="ollama">Ollama (本地开源模型)</option>
+          <option value="openai">OpenAI</option>
+        </select>
+      </label>
+      <label class="settings-field">
+        <span>API Key</span>
+        <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
+      </label>
+      <p class="settings-note">* 本地模型(Ollama)通常无需填写 API Key。</p>
+      <label class="settings-field">
+        <span>Base URL</span>
+        <input id="providerBaseUrl" type="text" spellcheck="false" placeholder="https://api.deepseek.com/v1">
+      </label>
+      <label class="settings-field">
+        <span>模型名称</span>
+        <input id="modelNameInput" type="text" spellcheck="false" placeholder="deepseek-chat">
+      </label>
+    </div>
+    <div class="settings-actions">
+      <button id="cancelSettingsBtn" class="btn btn-ghost" type="button">取消</button>
+      <button id="saveSettingsBtn" class="btn btn-primary" type="button">保存设置</button>
+    </div>
+  </div>
+</section>
+
 <script src="app.js"></script>
 </body>
 </html>

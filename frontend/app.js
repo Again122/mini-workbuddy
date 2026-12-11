@@ -44,7 +44,26 @@
     confirmTitle: document.getElementById('confirmTitle'),
     confirmBody: document.getElementById('confirmBody'),
     approveBtn: document.getElementById('approveBtn'),
-    rejectBtn: document.getElementById('rejectBtn')
+    rejectBtn: document.getElementById('rejectBtn'),
+    appShell: document.getElementById('appShell'),
+    newSessionBtn: document.getElementById('newSessionBtn'),
+    sessionList: document.getElementById('sessionList'),
+    topbarTitle: document.getElementById('topbarTitle'),
+    heroWorkspaceName: document.getElementById('heroWorkspaceName'),
+    heroModeName: document.getElementById('heroModeName'),
+    scopeName: document.getElementById('scopeName'),
+    modelChipBtn: document.getElementById('modelChipBtn'),
+    pluginsBtn: document.getElementById('pluginsBtn'),
+    workspaceList: document.getElementById('workspaceList'),
+    heroWorkspaceBtn: document.getElementById('heroWorkspaceBtn'),
+    heroModeBtn: document.getElementById('heroModeBtn'),
+    scopeBtn: document.getElementById('scopeBtn'),
+    attachBtn: document.getElementById('attachBtn'),
+    versionBtn: document.getElementById('versionBtn'),
+    workspaceSearchBtn: document.getElementById('workspaceSearchBtn'),
+    workspaceSortBtn: document.getElementById('workspaceSortBtn'),
+    workspaceAddBtn: document.getElementById('workspaceAddBtn'),
+    contentScroll: document.getElementById('contentScroll')
   };
 
   var source = null;
@@ -226,6 +245,64 @@
     } catch (e) {
       /* 忽略 */
     }
+  }
+
+  /* ---------- Harness 视图状态与会话列表 ---------- */
+
+  var RECENT_SESSIONS_KEY = 'mwb.recentSessions.v1';
+  var activeWorkspace = '默认工作区';
+  var activeMode = '标准模式';
+  var activeScope = '工作区内修改';
+
+  function setActiveState(active) {
+    if (!els.appShell) return;
+    els.appShell.classList.toggle('is-active', !!active);
+  }
+
+  function isActiveState() {
+    return !!(els.appShell && els.appShell.classList.contains('is-active'));
+  }
+
+  function updateTopbarTitle(text) {
+    if (els.topbarTitle) els.topbarTitle.textContent = text || '新会话';
+  }
+
+  function loadRecentSessions() {
+    try {
+      var raw = JSON.parse(window.localStorage.getItem(RECENT_SESSIONS_KEY) || '[]');
+      return Array.isArray(raw)
+        ? raw.filter(function (x) { return x && x.id; }).slice(0, 8)
+        : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveRecentSession(id) {
+    if (!id) return;
+    var list = loadRecentSessions().filter(function (x) { return x.id !== id; });
+    list.unshift({ id: id, label: id, time: Date.now() });
+    try {
+      window.localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(list.slice(0, 8)));
+    } catch (e) {
+      /* ignored */
+    }
+    renderSessionList(id);
+  }
+
+  function renderSessionList(activeId) {
+    if (!els.sessionList) return;
+    var list = loadRecentSessions();
+    if (!list.length) {
+      els.sessionList.innerHTML = '<div class="session-empty">暂无历史会话</div>';
+      return;
+    }
+    els.sessionList.innerHTML = list.map(function (item) {
+      return '<button class="session-item' + (item.id === activeId ? ' active' : '') +
+        '" type="button" data-session="' + escapeHtml(item.id) + '">' +
+        '<span class="session-dot" aria-hidden="true"></span>' +
+        '<span class="session-label">' + escapeHtml(item.label || item.id) + '</span></button>';
+    }).join('');
   }
 
   function setConn(state, text) {
@@ -916,6 +993,7 @@
   }
 
   function renderNotice(text, kind) {
+    if (!isActiveState()) setActiveState(true);
     clearPlaceholder();
     var li = document.createElement('li');
     li.className = 'ev ' + (kind === 'error' ? 'ev-error' : 'ev-running');
@@ -1078,6 +1156,7 @@
       })
       .then(function (data) {
         els.sessionId.value = data.session_id;
+        saveRecentSession(data.session_id);
         return data.session_id;
       });
   }
@@ -1092,6 +1171,8 @@
       return;
     }
 
+    setActiveState(true);
+    updateTopbarTitle(task.length > 26 ? task.slice(0, 26) + '…' : task);
     clearResultDashboard();
     els.runBtn.disabled = true;
     els.stopBtn.disabled = false;
@@ -1145,7 +1226,7 @@
   window.addEventListener('resize', resizeTaskInput);
 
   els.task.addEventListener('keydown', function (e) {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       els.runBtn.click();
     }
@@ -1178,6 +1259,111 @@
     });
   }
 
+  /* ---------- Harness 侧边栏与视图切换 ---------- */
+
+  function startNewSession() {
+    stopStream();
+    hideConfirm();
+    clearResultDashboard();
+    els.task.value = '';
+    els.sessionId.value = '';
+    seen = Object.create(null);
+    count = 0;
+    els.counter.textContent = '0 条';
+    resetExecutionProgress();
+    setConn('idle', '系统就绪');
+    if (els.stream) {
+      els.stream.innerHTML =
+        '<li class="empty">' +
+        '<span class="empty-icon" aria-hidden="true">✦</span>' +
+        '<strong>等待任务</strong>' +
+        '<span>输入任务后点击发送，Agent 的每一步都会显示在这里。</span>' +
+        '</li>';
+    }
+    var chatLayer = document.getElementById('chat-response-layer');
+    if (chatLayer) chatLayer.remove();
+    renderSessionList('');
+    setActiveState(false);
+    updateTopbarTitle('新会话');
+    resizeTaskInput();
+    els.task.focus();
+  }
+
+  if (els.newSessionBtn) {
+    els.newSessionBtn.addEventListener('click', startNewSession);
+  }
+
+  if (els.modelChipBtn) {
+    els.modelChipBtn.addEventListener('click', openSettingsModal);
+  }
+
+  if (els.sessionList) {
+    els.sessionList.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.session-item') : null;
+      if (!btn) return;
+      els.sessionId.value = btn.getAttribute('data-session') || '';
+      updateTopbarTitle('会话 ' + els.sessionId.value);
+      renderSessionList(els.sessionId.value);
+      renderNotice('已切换会话，输入任务后可继续多轮');
+    });
+  }
+
+  if (els.workspaceList) {
+    els.workspaceList.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.ws-item') : null;
+      if (!btn) return;
+      var items = els.workspaceList.querySelectorAll('.ws-item');
+      for (var i = 0; i < items.length; i += 1) items[i].classList.remove('active');
+      btn.classList.add('active');
+      activeWorkspace = btn.getAttribute('data-workspace') || '默认工作区';
+      if (els.heroWorkspaceName) els.heroWorkspaceName.textContent = activeWorkspace;
+      if (!isActiveState()) updateTopbarTitle(activeWorkspace);
+    });
+  }
+
+  if (els.heroWorkspaceBtn) {
+    els.heroWorkspaceBtn.addEventListener('click', function () {
+      renderNotice('当前工作区：' + activeWorkspace + '（可在左侧列表中切换）');
+    });
+  }
+
+  var MODES = ['标准模式', '深度思考', '极速模式'];
+  if (els.heroModeBtn) {
+    els.heroModeBtn.addEventListener('click', function () {
+      activeMode = MODES[(MODES.indexOf(activeMode) + 1) % MODES.length];
+      if (els.heroModeName) els.heroModeName.textContent = activeMode;
+      renderNotice('已切换到：' + activeMode);
+    });
+  }
+
+  var SCOPES = ['工作区内修改', '仅当前文件', '整个项目'];
+  if (els.scopeBtn) {
+    els.scopeBtn.addEventListener('click', function () {
+      activeScope = SCOPES[(SCOPES.indexOf(activeScope) + 1) % SCOPES.length];
+      if (els.scopeName) els.scopeName.textContent = activeScope;
+      renderNotice('作用范围：' + activeScope);
+    });
+  }
+
+  if (els.attachBtn) {
+    els.attachBtn.addEventListener('click', function () { els.task.focus(); });
+  }
+  if (els.pluginsBtn) {
+    els.pluginsBtn.addEventListener('click', function () { renderNotice('插件中心即将上线，敬请期待'); });
+  }
+  if (els.versionBtn) {
+    els.versionBtn.addEventListener('click', function () { renderNotice('当前已是最新版本'); });
+  }
+  if (els.workspaceSearchBtn) {
+    els.workspaceSearchBtn.addEventListener('click', function () { renderNotice('在下方输入任务即可检索工作区内容'); });
+  }
+  if (els.workspaceSortBtn) {
+    els.workspaceSortBtn.addEventListener('click', function () { renderNotice('工作区已按最近使用排序'); });
+  }
+  if (els.workspaceAddBtn) {
+    els.workspaceAddBtn.addEventListener('click', function () { renderNotice('新建工作区功能即将上线'); });
+  }
+
   els.baseUrl.addEventListener('change', function () {
     saveBase(normalizeBase(els.baseUrl.value));
   });
@@ -1191,6 +1377,7 @@
   refreshProviderPlaceholders();
   updateModelPill();
   els.sessionHint.textContent = '待创建会话';
+  renderSessionList((els.sessionId.value || '').trim());
   resizeTaskInput();
 
   document.addEventListener('keydown', function (e) {
