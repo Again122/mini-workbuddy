@@ -50,18 +50,10 @@
     sessionList: document.getElementById('sessionList'),
     topbarTitle: document.getElementById('topbarTitle'),
     heroWorkspaceName: document.getElementById('heroWorkspaceName'),
-    heroModeName: document.getElementById('heroModeName'),
-    scopeName: document.getElementById('scopeName'),
     modelChipBtn: document.getElementById('modelChipBtn'),
-    pluginsBtn: document.getElementById('pluginsBtn'),
     workspaceList: document.getElementById('workspaceList'),
     heroWorkspaceBtn: document.getElementById('heroWorkspaceBtn'),
-    heroModeBtn: document.getElementById('heroModeBtn'),
-    scopeBtn: document.getElementById('scopeBtn'),
     attachBtn: document.getElementById('attachBtn'),
-    versionBtn: document.getElementById('versionBtn'),
-    workspaceSearchBtn: document.getElementById('workspaceSearchBtn'),
-    workspaceSortBtn: document.getElementById('workspaceSortBtn'),
     workspaceAddBtn: document.getElementById('workspaceAddBtn'),
     contentScroll: document.getElementById('contentScroll')
   };
@@ -251,8 +243,6 @@
 
   var RECENT_SESSIONS_KEY = 'mwb.recentSessions.v1';
   var activeWorkspace = '默认工作区';
-  var activeMode = '标准模式';
-  var activeScope = '工作区内修改';
 
   function setActiveState(active) {
     if (!els.appShell) return;
@@ -1327,38 +1317,8 @@
     });
   }
 
-  var MODES = ['标准模式', '深度思考', '极速模式'];
-  if (els.heroModeBtn) {
-    els.heroModeBtn.addEventListener('click', function () {
-      activeMode = MODES[(MODES.indexOf(activeMode) + 1) % MODES.length];
-      if (els.heroModeName) els.heroModeName.textContent = activeMode;
-      renderNotice('已切换到：' + activeMode);
-    });
-  }
-
-  var SCOPES = ['工作区内修改', '仅当前文件', '整个项目'];
-  if (els.scopeBtn) {
-    els.scopeBtn.addEventListener('click', function () {
-      activeScope = SCOPES[(SCOPES.indexOf(activeScope) + 1) % SCOPES.length];
-      if (els.scopeName) els.scopeName.textContent = activeScope;
-      renderNotice('作用范围：' + activeScope);
-    });
-  }
-
   if (els.attachBtn) {
     els.attachBtn.addEventListener('click', function () { els.task.focus(); });
-  }
-  if (els.pluginsBtn) {
-    els.pluginsBtn.addEventListener('click', function () { renderNotice('插件中心即将上线，敬请期待'); });
-  }
-  if (els.versionBtn) {
-    els.versionBtn.addEventListener('click', function () { renderNotice('当前已是最新版本'); });
-  }
-  if (els.workspaceSearchBtn) {
-    els.workspaceSearchBtn.addEventListener('click', function () { renderNotice('在下方输入任务即可检索工作区内容'); });
-  }
-  if (els.workspaceSortBtn) {
-    els.workspaceSortBtn.addEventListener('click', function () { renderNotice('工作区已按最近使用排序'); });
   }
   if (els.workspaceAddBtn) {
     els.workspaceAddBtn.addEventListener('click', function () { renderNotice('新建工作区功能即将上线'); });

@@ -32,23 +32,9 @@
         <span>新会话</span>
       </button>
 
-      <button id="pluginsBtn" class="nav-item" type="button">
-        <span class="nav-icon" aria-hidden="true">
-          <svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5l1.9 3.8 4.1.6-3 2.9.7 4.1L10 11.9l-3.7 2 .7-4.1-3-2.9 4.1-.6L10 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
-        </span>
-        <span>插件</span>
-        <span class="nav-arrow" aria-hidden="true">›</span>
-      </button>
-
       <div class="group-head">
         <span>工作区</span>
         <span class="group-actions">
-          <button class="group-action" id="workspaceSearchBtn" type="button" title="搜索工作区" aria-label="搜索工作区">
-            <svg viewBox="0 0 18 18" fill="none"><circle cx="7.8" cy="7.8" r="4.6" stroke="currentColor" stroke-width="1.4"/><path d="M11.4 11.4l3.4 3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-          </button>
-          <button class="group-action" id="workspaceSortBtn" type="button" title="排序" aria-label="排序">
-            <svg viewBox="0 0 18 18" fill="none"><path d="M5 4v10M5 4L2.8 6.2M5 4l2.2 2.2M13 14V4M13 14l2.2-2.2M13 14l-2.2-2.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
           <button class="group-action" id="workspaceAddBtn" type="button" title="新建工作区" aria-label="新建工作区">
             <svg viewBox="0 0 18 18" fill="none"><path d="M3.5 6V4.2c0-.4.3-.7.7-.7h3l1.4 1.6h5.9c.4 0 .7.3.7.7V7M3.5 6h11c.4 0 .7.3.7.7v6.6c0 .4-.3.7-.7.7h-11c-.4 0-.7-.3-.7-.7V6.7C2.8 6.3 3.1 6 3.5 6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
           </button>
@@ -90,10 +76,6 @@
           <span class="user-name">158****91</span>
           <span class="user-sub">Local Workspace</span>
         </span>
-        <button class="version-chip" id="versionBtn" type="button">
-          <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M9 3v8M9 11l-3-3M9 11l3-3M4 14h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          新版本
-        </button>
       </div>
     </div>
   </aside>
@@ -102,12 +84,6 @@
   <main class="workspace">
     <header class="topbar">
       <div class="topbar-left">
-        <span class="menu-trigger" aria-hidden="true">
-          <svg viewBox="0 0 18 18" fill="none"><path d="M3 5h12M3 9h12M3 13h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        </span>
-        <span class="menu-label">应用</span>
-        <span class="menu-label">编辑</span>
-        <span class="topbar-sep"></span>
         <span class="topbar-title" id="topbarTitle">新会话</span>
       </div>
       <div class="topbar-right">
@@ -144,11 +120,6 @@
               <span id="heroWorkspaceName">默认工作区</span>
               <span class="chip-caret" aria-hidden="true">⌄</span>
             </button>
-            <button class="hero-chip" type="button" id="heroModeBtn">
-              <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="2.4" stroke="currentColor" stroke-width="1.3"/><path d="M9 2.6v2M9 12.4v2M2.6 9h2M12.4 9h2M4.5 4.5l1.4 1.4M12.1 12.1l1.4 1.4M13.5 4.5l-1.4 1.4M5.9 12.1l-1.4 1.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-              <span id="heroModeName">标准模式</span>
-              <span class="chip-caret" aria-hidden="true">⌄</span>
-            </button>
           </div>
         </section>
 
@@ -162,11 +133,6 @@
               <div class="toolbar-left">
                 <button class="tool-icon-btn" id="attachBtn" type="button" title="添加内容" aria-label="添加内容">
                   <svg viewBox="0 0 20 20" fill="none"><path d="M10 5v10M5 10h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-                </button>
-                <button class="scope-chip" id="scopeBtn" type="button">
-                  <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.3"/><circle cx="9" cy="9" r="2" stroke="currentColor" stroke-width="1.3"/></svg>
-                  <span id="scopeName">工作区内修改</span>
-                  <span class="chip-caret" aria-hidden="true">⌄</span>
                 </button>
               </div>
               <div class="toolbar-right">
